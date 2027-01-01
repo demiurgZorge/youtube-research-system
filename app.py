@@ -11,6 +11,7 @@ from pathlib import Path
 from datetime import timedelta
 import threading
 import automation as auto
+import agent_api
 
 from research import history, Collector, connect, fetch, now, results, usage, LIMITS
 
@@ -88,8 +89,8 @@ def action(db, api, name, arg):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send(self, body, mime='application/json'):
-        self.send_response(200)
+    def send(self, body, mime='application/json', status=200):
+        self.send_response(status)
         self.send_header('Content-Type', mime+'; charset=utf-8')
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Frame-Options','DENY')
@@ -97,11 +98,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body.encode())
 
     def do_GET(self):
+        if self.path.startswith(agent_api.PREFIX):
+            return agent_api.handle(self)
         if self.path != '/' or self.headers.get('Host') != self.server.host:
             return self.send_error(404)
         self.send((ROOT/'index.html').read_text(encoding='utf8').replace('__TOKEN__',TOKEN),'text/html')
 
     def do_POST(self):
+        if self.path.startswith(agent_api.PREFIX):
+            return agent_api.handle(self)
         if (self.headers.get('Host') != self.server.host or self.headers.get('X-Local') != TOKEN
                 or self.headers.get('Origin') != 'http://' + self.server.host):
             return self.send_error(403)
@@ -130,6 +135,7 @@ def background(path, api):
 
 def main():
     p = argparse.ArgumentParser()
+    p.add_argument('--agent-live', action='store_true', help='Разрешить агенту поиск с расходом квоты')
     p.add_argument('--demo', action='store_true')
     p.add_argument('--no-browser', action='store_true')
     p.add_argument('--port', type=int, default=8791)
@@ -164,6 +170,8 @@ def main():
             return
 
     with HTTPServer(('127.0.0.1',args.port),Handler) as server:
+        server.agent_token = agent_api.token_for(DATA)
+        server.live, server.demo = args.agent_live, args.demo
         server.host = '127.0.0.1:' + str(server.server_port)
         server.path, server.api = path, (api if args.demo or key else None)
         if server.api:
