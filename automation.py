@@ -8,6 +8,8 @@ from research import Collector, now, pacific_day, usage, LIMITS
 DEFAULT = {
     'enabled': False, 'budget': 100, 'views': 1000, 'age': 90, 'hours': 168,
     'subs': 0, 'take': 20, 'per_channel': 1, 'gain': 0,
+    'reserve':20, 'start':pacific_day(now()),
+    'experiments': json.loads(Path(__file__).with_name('experiments.json').read_text(encoding='utf8')),
     'topics': json.loads(Path(__file__).with_name('plan.json').read_text(encoding='utf-8-sig')),
     'modes': [[24,'date'], [72,'viewCount'], [168,'viewCount'], [168,'relevance']]
 }
@@ -19,6 +21,11 @@ def init(db):
     CREATE TABLE IF NOT EXISTS jobs(day, request, PRIMARY KEY(day,request));
     CREATE INDEX IF NOT EXISTS hits_query ON hits(query,video);
     """)
+
+
+    cfg = setting(db,'config',{})
+    if 'experiments' not in cfg:
+        put(db,'config',{**DEFAULT,**cfg,'start':pacific_day(now())})
 
 
 def setting(db, key, default):
@@ -52,37 +59,73 @@ def validate(cfg):
         if not topic['phrases'] or any(not 0<len(q.strip())<=200 for q in topic['phrases']):
             raise ValueError('Для каждой темы нужна фраза до 200 символов')
         total += n
-    if not total:
-        raise ValueError('Включите хотя бы одну тему')
+    if type(cfg['reserve']) is not int or not 0 <= cfg['reserve'] <= 100:
+        raise ValueError('Резерв экспериментов от 0 до 100')
+    date.fromisoformat(cfg['start'])
+    for exp in cfg['experiments']:
+        if type(exp['every']) is not int or not 1<=exp['every']<=365:
+            raise ValueError('Интервал от 1 до 365 дней')
+        if type(exp['hours']) is not int or not 1<=exp['hours']<=87600:
+            raise ValueError('Проверьте окно эксперимента')
+        if exp['order'] not in ('date','viewCount','relevance'):
+            raise ValueError('Проверьте порядок поиска')
+        if not exp['phrases'] or any(not 0<len(q.strip())<=200 for q in exp['phrases']):
+            raise ValueError('Проверьте фразы эксперимента')
+    if not total and not cfg['reserve']:
+        raise ValueError('Включите хотя бы одну тему или эксперимент')
+
+
+def next_run(cfg, exp, day):
+    anchor = date.fromisoformat(cfg['start'])
+    today = date.fromisoformat(day)
+    return max(anchor, today + timedelta(days=(anchor-today).days % exp['every'])).isoformat()
 
 
 def schedule(cfg, day):
-    """Weighted interleaving, rotating phrases and search windows each day."""
+    """Allocate experiments first, then one pass over phrases before extra modes."""
     validate(cfg)
     offset = date.fromisoformat(day).toordinal()
-    seen, plan = set(), []
+    reserved = min(cfg['budget'],cfg['reserve'])
+    tests, regular, seen = [], [], set()
+    for i,exp in enumerate(cfg['experiments']):
+        if exp['enabled'] and next_run(cfg,exp,day)==day:
+            for j,phrase in enumerate(exp['phrases']):
+                tests.append((j,i,exp['name'],(phrase.strip(),exp['hours'],exp['order'])))
+    output = []
+    for _,_,source,job in sorted(tests):
+        if len(output)>=reserved:
+            break
+        if job not in seen:
+            output.append((source,job))
+            seen.add(job)
     for i, topic in enumerate(cfg['topics']):
         phrases, modes = topic['phrases'], cfg['modes']
         n = topic['budget']
         used = 0
         for j in range(len(phrases)*len(modes)):
-            if used >= n:
+            if used>=n:
                 break
             q = phrases[(offset+j)%len(phrases)].strip()
-            h, order = modes[(offset+i+j//len(phrases))%len(modes)]
+            # First pass covers every phrase. Rotate supplemental windows.
+            cycle = j // len(phrases)
+            h,order = modes[0 if not cycle else 1+(offset+i+cycle-1)%(len(modes)-1)]
             job = (q,h,order)
             if job not in seen:
                 seen.add(job)
-                plan.append(((used+0.5)/n, i, job))
-                used += 1
-    return [job for _,_,job in sorted(plan)][:cfg['budget']]
+                regular.append((j//len(phrases),(used+0.5)/n,i,'Обход · '+topic['name'],job))
+                used+=1
+    output.extend((source,job) for _,_,_,source,job in sorted(regular))
+    return output[:cfg['budget']]
 
 
 def status(db):
     cfg = setting(db,'config',DEFAULT)
     day = pacific_day(now())
     done = db.execute('SELECT count(*) FROM jobs WHERE day=?',(day,)).fetchone()[0]
-    return dict(config=cfg, done=done, planned=len(schedule(cfg,day)),
+    jobs = schedule(cfg,day)
+    regular = sum(source.startswith('Обход · ') for source,_ in jobs)
+    return dict(config=cfg, done=done, planned=len(jobs), regular=regular,
+                dates=[next_run(cfg,exp,day) for exp in cfg['experiments']],
                 state=setting(db,'state','Ожидание'), quota=usage(db))
 
 
@@ -113,7 +156,7 @@ def execute(db, api, manual=False):
 
     worker = Worker(db,api)
     put(db,'state','Идёт поиск')
-    for job in schedule(cfg,day):
+    for worker.source, job in schedule(cfg,day):
         if not active():
             return
         spent = usage(db)
@@ -127,8 +170,11 @@ def execute(db, api, manual=False):
     put(db,'state','Повторные замеры')
     cutoff = int(now().timestamp()) - 6*3600
     recent = (now()-timedelta(hours=cfg['hours'])).isoformat()
+    # Include videos imported from the previous version with only a hits entry.
     ids = [r[0] for r in db.execute("""SELECT id FROM videos WHERE updated<=?
-        AND (saved=1 OR published>=?) ORDER BY saved DESC,updated,id LIMIT 5000""",(cutoff,recent))]
+        AND (saved=1 OR published>=? OR
+          (updated<=? AND EXISTS(SELECT 1 FROM hits d WHERE d.video=videos.id)))
+        ORDER BY saved DESC,updated,id LIMIT 5000""",(cutoff,recent,cutoff-18*3600))]
     for i in range(0,len(ids),50):
         if not active():
             return
@@ -138,7 +184,7 @@ def execute(db, api, manual=False):
     put(db,'state',f'Проверено {now():%d.%m %H:%M} UTC · повторно {len(ids)}')
 
 
-def shortlist(db, cfg, query='', days=0, saved=False, **unused):
+def shortlist(db, cfg, query='', days=0, saved=False, source='', day='', **unused):
     # Use the latest sample at least one hour older, avoiding near-duplicate searches.
     age = min(filter(bool,[days,cfg['age']]),default=0)
     created = (now()-timedelta(days=age)).isoformat() if age else ''
@@ -151,10 +197,12 @@ def shortlist(db, cfg, query='', days=0, saved=False, **unused):
           WHERE published>=? AND v.views>=? AND (?='' OR created>=?)
           AND (?=0 OR subs<=?) AND saved>=?
           AND (?='' OR id IN (SELECT video FROM hits WHERE query=?))
+          AND ((?='' AND ?='') OR id IN (SELECT video FROM discovery
+               WHERE (?='' OR source=?) AND (?='' OR day=?) AND (?='' OR query=?)))
         ), chosen AS (
           SELECT *,row_number() OVER (PARTITION BY cid ORDER BY views DESC,id) AS pos
           FROM pool WHERE ?=0 OR views-previous>=?
         ) SELECT * FROM chosen WHERE pos<=? ORDER BY views DESC,id LIMIT ?
     """,(published,cfg['views'],created,created,cfg['subs'],cfg['subs'],int(saved),
-         query,query,cfg['gain'],cfg['gain'],cfg['per_channel'],cfg['take']))
+         query,query,source,day,source,source,day,day,query,query,cfg['gain'],cfg['gain'],cfg['per_channel'],cfg['take']))
     return [dict(r) for r in rows]

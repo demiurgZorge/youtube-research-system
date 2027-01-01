@@ -20,6 +20,7 @@ class AutoTest(TestCase):
         auto.execute(self.db,demo)
 
     def test_plan(self):
+        self.cfg['reserve'] = 0
         today = auto.schedule(self.cfg,'2027-01-01')
         self.assertEqual(len(set(today)),100)
         self.assertNotEqual(today,auto.schedule(self.cfg,'2027-01-02'))

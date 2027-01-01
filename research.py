@@ -1,7 +1,7 @@
 """Local YouTube research cache. All times except quota day are UTC."""
 import json
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -40,6 +40,18 @@ def connect(path):
     CREATE INDEX IF NOT EXISTS sample_time ON samples(stamp);
     CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, kind, body, stamp);
     """)
+    db.executescript("""
+    CREATE TABLE IF NOT EXISTS channel_samples(
+        cid TEXT, stamp INTEGER, views INTEGER, PRIMARY KEY(cid,stamp));
+    CREATE INDEX IF NOT EXISTS channel_time ON channel_samples(stamp);
+    CREATE TABLE IF NOT EXISTS discovery(
+        video REFERENCES videos(id) ON DELETE CASCADE, source TEXT, day TEXT, query TEXT,
+        stamp INTEGER, PRIMARY KEY(video,source,day,query));
+    CREATE INDEX IF NOT EXISTS discovery_filter ON discovery(source,day,video);
+    CREATE INDEX IF NOT EXISTS discovery_stamp ON discovery(stamp);
+    CREATE INDEX IF NOT EXISTS video_updated ON videos(updated);
+    CREATE INDEX IF NOT EXISTS hits_stamp ON hits(stamp);
+    """)
     purge(db)
     return db
 
@@ -47,6 +59,8 @@ def connect(path):
 def purge(db):
     cutoff = int((now() - timedelta(days=29)).timestamp())
     with db:
+        db.execute('DELETE FROM discovery WHERE stamp<=?', (cutoff,))
+        db.execute('DELETE FROM channel_samples WHERE stamp<=?', (cutoff,))
         db.execute('DELETE FROM samples WHERE stamp<=?', (cutoff,))
         db.execute('DELETE FROM hits WHERE stamp<=?', (cutoff,))
         db.execute('DELETE FROM videos WHERE updated<=?', (cutoff,))
@@ -92,6 +106,8 @@ def number(stats, key):
 
 
 class Collector:
+    source = "Вручную"
+
     def __init__(self, db, api):
         self.db, self.api = db, api
 
@@ -122,6 +138,11 @@ class Collector:
                                                      id=','.join(cids))} if cids else {}
             stamp = int(now().timestamp())
             with self.db as db:
+                for cid, channel in channels.items():
+                    count = number(channel.get('statistics', {}), 'viewCount')
+                    if count is not None:
+                        db.execute('INSERT OR REPLACE INTO channel_samples VALUES(?,?,?)',
+                                   (cid,stamp,count))
                 for missing in set(batch) - {v['id'] for v in items}:
                     db.execute('DELETE FROM videos WHERE id=?', (missing,))
                 for v in items:
@@ -140,17 +161,47 @@ class Collector:
                          number(stats,'likeCount'), number(stats,'commentCount'), stamp, vid))
                     db.execute('INSERT OR REPLACE INTO samples VALUES(?,?,?)', (vid, stamp, views))
                     if query:
+                        db.execute('INSERT OR REPLACE INTO discovery VALUES(?,?,?,?,?)',
+                                   (vid,self.source,pacific_day(datetime.fromtimestamp(stamp,UTC)),query,stamp))
                         db.execute('INSERT OR REPLACE INTO hits VALUES(?,?,?)', (vid, query, stamp))
                     total += 1
         return f'Получено {total} · впервые в базе {new}'
 
 
-def results(db, query='', days=0, saved=False, sort='views', page=0):
+def results(db, query='', days=0, saved=False, sort='views', page=0, source='', day=''):
     order = {'views':'views','date':'published','recent':'first_seen','young':'created'}[sort]
     cutoff = (now() - timedelta(days=days)).isoformat() if days else ''
     sql = f"""SELECT v.*, (SELECT views FROM samples WHERE video=v.id AND stamp<v.updated
                 ORDER BY stamp DESC LIMIT 1) previous,
                 (SELECT max(stamp) FROM samples WHERE video=v.id AND stamp<v.updated) previous_at
               FROM videos v WHERE (?='' OR id IN (SELECT video FROM hits WHERE query=?))
-              AND (?='' OR created>=?) AND saved>=? ORDER BY {order} DESC,id LIMIT 51 OFFSET ?"""
-    return [dict(r) for r in db.execute(sql,(query,query,cutoff,cutoff,int(saved),page*50))]
+              AND (?='' OR created>=?) AND saved>=?
+              AND ((?='' AND ?='') OR id IN (SELECT video FROM discovery
+                   WHERE (?='' OR source=?) AND (?='' OR day=?) AND (?='' OR query=?)))
+              ORDER BY {order} DESC,id LIMIT 51 OFFSET ?"""
+    return [dict(r) for r in db.execute(sql,(query,query,cutoff,cutoff,int(saved),source,day,source,source,day,day,query,query,page*50))]
+
+
+def history(db, vid):
+    record = db.execute('SELECT cid FROM videos WHERE id=?', (vid,)).fetchone()
+    if not record:
+        raise ValueError('Ролик больше не в базе')
+    timeline = {}
+    for kind, table, field, key in [('video','samples','video',vid),
+                                    ('channel','channel_samples','cid',record['cid'])]:
+        for stamp, views in db.execute(
+                f'SELECT stamp, views FROM {table} WHERE {field}=? AND views IS NOT NULL ORDER BY stamp',
+                (key,)):
+            day = pacific_day(datetime.fromtimestamp(stamp, UTC))
+            timeline.setdefault(day, {'day':day})[kind] = dict(stamp=stamp, views=views)
+    previous = {}
+    for day, row in sorted(timeline.items()):
+        for kind in ('video','channel'):
+            if kind in row:
+                before = previous.get(kind)
+                if before and (date.fromisoformat(day)-date.fromisoformat(before[0])).days == 1:
+                    row[kind]['delta'] = row[kind]['views'] - before[1]
+                previous[kind] = day, row[kind]['views']
+    found = db.execute('SELECT DISTINCT source,day,query FROM discovery WHERE video=? ORDER BY day DESC',(vid,))
+    return dict(days=[timeline[d] for d in sorted(timeline, reverse=True)],
+                sources=[dict(r) for r in found])

@@ -12,7 +12,7 @@ from datetime import timedelta
 import threading
 import automation as auto
 
-from research import Collector, connect, fetch, now, results, usage, LIMITS
+from research import history, Collector, connect, fetch, now, results, usage, LIMITS
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / 'data'
@@ -48,6 +48,8 @@ def action(db, api, name, arg):
         auto.put(db, 'state', 'Запуск…' if arg['enabled'] else 'Остановлено')
         WAKE.set()
         message = 'Настройки сохранены'
+    elif name == 'history':
+        return history(db,arg['id'])
     elif name == 'status':
         return auto.status(db)
     elif name == 'search':
@@ -73,7 +75,9 @@ def action(db, api, name, arg):
             state['state'] = 'Нет ключа · автосбор недоступен'
         cfg = state['config']
         rows = auto.shortlist(db,cfg,**arg) if arg.pop('picks',False) else results(db, **arg)
-        return dict(rows=rows, limits=LIMITS, demo=api is demo, **state,
+        sources = [r[0] for r in db.execute('SELECT DISTINCT source FROM discovery ORDER BY source')]
+        dates = [r[0] for r in db.execute('SELECT DISTINCT day FROM discovery ORDER BY day DESC')]
+        return dict(rows=rows, sources=sources, days=dates, limits=LIMITS, demo=api is demo, **state,
                     plan=[[t['name'],t['phrases'][0]] for t in cfg['topics']], queries=[r[0] for r in db.execute('SELECT DISTINCT query FROM hits ORDER BY query')],
                     notes=[dict(r) for r in db.execute('SELECT * FROM notes ORDER BY id DESC')],
                     count=db.execute('SELECT count(*) FROM videos').fetchone()[0],

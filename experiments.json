@@ -1,0 +1,32 @@
+[
+  {
+    "name":"01 · Коты и сериализация",
+    "question":"У каких авторов зритель возвращается к истории одного героя? Проверь, повторяется ли интерес к следующим сериям про кота по сравнению с отдельными скетчами.",
+    "phrases":["AI cat story episode","AI cat story part 2","AI cat comedy short","AI cat standalone story"],
+    "every":3,"hours":72,"order":"viewCount","enabled":true
+  },
+  {
+    "name":"02 · Детектив и улика",
+    "question":"Сохраняется ли интерес к загадке с предложением угадать ответ? Сопоставь с готовой разгадкой. Отметь, действительно ли зрителю дали увидеть улику.",
+    "phrases":["AI animation solve the mystery","AI animated guess the killer","AI animated detective story","AI animated crime explained"],
+    "every":7,"hours":168,"order":"relevance","enabled":true
+  },
+  {
+    "name":"03 · Путешествие в двух форматах",
+    "question":"Можно ли превратить один маршрут в приключение? Найди пару анимации и реального репортажа по одной стране. Запиши, что даёт стилизация и что теряется.",
+    "phrases":["AI animated Japan travel","Japan travel vlog","AI animation India train journey","India train journey vlog"],
+    "every":7,"hours":168,"order":"viewCount","enabled":true
+  },
+  {
+    "name":"04 · Инженерия и покупатели",
+    "question":"Где анимацией объясняют работу механизма? Вручную проверь, кто публикует ролик, есть ли производитель, заказчик или предложение услуги. Запиши идею платного пилота.",
+    "phrases":["AI animation how engine works","AI animated industrial explainer","AI product animation machinery","AI animation assembly instructions"],
+    "every":3,"hours":72,"order":"date","enabled":true
+  },
+  {
+    "name":"05 · Фольклор на четырёх языках",
+    "question":"Какие сюжеты народных сказок появляются в разных языковых выдачах? Найди один мотив и сравни завязку, визуальный стиль и концовку.",
+    "phrases":["AI animated folk tale","сказка мультфильм нейросеть","cuento animado con inteligencia artificial","AIアニメ 昔話"],
+    "every":14,"hours":336,"order":"relevance","enabled":true
+  }
+]

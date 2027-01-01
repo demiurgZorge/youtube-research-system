@@ -18,22 +18,33 @@ a{color:#153457;text-decoration:none}a:hover{text-decoration:underline}article a
 #rules label,.group{display:flex;justify-content:space-between;align-items:center;gap:8px}
 #config input[type=number]{width:100px}.group{margin-bottom:8px;flex-wrap:wrap}.group span{width:155px}
 .group input:last-child{flex:1;min-width:200px}#modes{width:100%}#status{font-size:14px}#alert{color:#9a4810}
+fieldset{border:1px solid #d8dfe5;border-radius:10px;margin:14px 0;min-width:0}legend{font-weight:650}fieldset p{margin:3px 0 10px}.phrases{width:100%;margin-top:10px}
+article{grid-template-columns:168px 1fr 144px 114px}.preview{border:0;padding:0;overflow:hidden;background:#142438}.preview img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover}
+.sample{color:#546678;background:#edf2f4;padding:24px;text-align:center}.actions{display:grid;gap:6px}
+dialog{width:min(860px,95vw);max-height:88vh;border:0;border-radius:14px;color:inherit;padding:22px}dialog::backdrop{background:#10253ecc}#close{float:right}
+iframe{display:block;width:100%;aspect-ratio:16/9;height:auto;border:0}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{padding:8px;text-align:right;border-bottom:1px solid #dde3e8}th:first-child,td:first-child{text-align:left}
+@media(max-width:900px){article{grid-template-columns:1fr auto}.info,.preview,.sample{grid-column:span 2}td,th{padding:4px;font-size:13px}}
 </style>
-<header><strong>Обзор <b> / YouTube Research</b></strong><span id="demo"></span><span id="quota"></span></header>
+<dialog id="viewer"><button id="close">Закрыть</button><h3 id="dialogTitle"></h3><div id="details"></div></dialog><header><strong>Обзор <b> / YouTube Research</b></strong><span id="demo"></span><span id="quota"></span></header>
 <section>
 <div class="row"><strong>Автосбор</strong><b id="status"></b>
 <button id="toggle" class="primary">Включить</button><button id="show">Подборка</button></div>
 <small>Оставьте программу запущенной. Поиск идёт раз в сутки, повторные замеры — через 6 часов. День квоты начинается в полночь по Лос-Анджелесу.</small>
 <details><summary>Управление бюджетом и критериями отбора</summary>
 <form id="config">
-<h3>1. Поиск на YouTube</h3>
+<h3>1. Ежедневный обход</h3>
 <label>Автосбор останавливается при общем расходе поисков за день <input id="budget" type="number" min="1" max="100" required></label>
-<p>Лимит по теме и поисковые фразы через |. Для отключения темы укажи 0.</p>
+<p>Фразы разделяй знаком |. Каждая идёт отдельным запросом. Сначала по одному поиску на фразу, затем дополнительные режимы в пределах лимита темы. 0 выключает тему.</p>
 <div id="groups"></div>
 <label>Режимы (часы и порядок, по одному на строку)<br>
 <textarea rows="4" id="modes" required></textarea></label><br>
 <small>date — свежие, viewCount — популярные, relevance — релевантные. За сутки каждая комбинация используется один раз. Если комбинаций мало, остаток не расходуется.</small>
-<h3>2. Подборка из базы</h3>
+<h3>2. Эксперименты по расписанию</h3>
+<div class="row"><label>Резерв в день <input type="number" id="reserve" min="0" max="100" required></label>
+<label>Первая дата (PT) <input id="anchor" type="date" required></label></div>
+<p>Приоритет у назначенных на сегодня опытов. Остаток возвращается в обход. Для полного первого прохода нужно 50 поисков на темы и 20 на эксперименты. На коротком бюджете часть фраз пропускается.</p>
+<div id="experiments"></div><h3>3. Подборка из базы</h3>
 <div id="rules"></div>
 <p>0 отключает соответствующий порог. Прирост считается с ближайшего замера не менее часа назад. Без двух замеров фильтр прироста не пропустит ролик. Сначала показываем самые просматриваемые среди подходящих.</p>
 <button class="primary">Сохранить и показать подборку</button>
@@ -53,6 +64,7 @@ a{color:#153457;text-decoration:none}a:hover{text-decoration:underline}article a
 </section>
 <h2 id="heading">Материалы</h2>
 <div class="row" id="filters">
+<select id="source" aria-label="Обход или эксперимент"></select><select id="day" aria-label="День обнаружения PT"></select>
 <select id="query" aria-label="Фильтр по запросу"></select>
 <select id="days" aria-label="Возраст канала"><option value="0">Любой возраст канала</option><option value="30">До 30 дней</option><option value="90">До 90 дней</option><option value="365">До года</option></select>
 <select id="sort" aria-label="Сортировка базы"><option value="picks">Автоподборка</option><option value="views">Просмотры</option><option value="date">Дата выхода</option><option value="recent">Дата находки</option><option value="young">Молодые каналы</option></select>
@@ -80,22 +92,78 @@ async function post(path,arg){
 }
 let config=null
 const fields={views:'Минимум просмотров',age:'Возраст канала до, дней',hours:'Возраст ролика до, часов',subs:'Максимум подписчиков',gain:'Минимум новых просмотров',take:'Размер подборки (1–50)',per_channel:'Роликов на канал (1–50)'}
+const selected=(a,b)=>a===b?' selected':''
+function setupExperiments(d){
+ el('reserve').value=config.reserve
+ el('anchor').value=config.start
+ el('experiments').innerHTML=config.experiments.map((x,i)=>
+  '<fieldset><legend><label><input id="on'+i+'" type="checkbox" '+(x.enabled?'checked':'')+'> '+safe(x.name)+'</label></legend>'+
+  '<p>'+safe(x.question)+'</p><div class="row"><label>Каждые <input id="every'+i+'" type="number" min="1" max="365" value="'+x.every+'" required> дн.</label>'+
+  '<label>Окно <input id="window'+i+'" type="number" min="1" max="87600" value="'+x.hours+'" required> ч</label>'+
+  '<select id="order'+i+'">'+['viewCount','date','relevance'].map(o=>'<option'+selected(x.order,o)+'>'+o+'</option>').join('')+'</select>'+
+  '<small id="when'+i+'"></small></div><input class="phrases" aria-label="Фразы эксперимента" id="terms'+i+'" value="'+safe(x.phrases.join(' | '))+'" required></fieldset>').join('')
+}
+function experimentSettings(){
+ return config.experiments.map((x,i)=>({...x,enabled:el('on'+i).checked,every:+value('every'+i),
+   hours:+value('window'+i),order:value('order'+i),phrases:value('terms'+i).split('|').map(s=>s.trim())}))
+}
+function filters(id,title,items){
+ const current=value(id)
+ el(id).replaceChildren(new Option(title,''),...items.map(x=>new Option(x,x,false,current===x)))
+}
+function openDialog(title,html){
+ el('dialogTitle').textContent=title
+ el('details').innerHTML=html
+ el('viewer').showModal()
+}
+el('viewer').onclose=()=>el('details').replaceChildren()
+el('close').onclick=()=>el('viewer').close()
+function preview(v,demo){
+ if(demo||!/^[-_a-zA-Z0-9]{11}$/.test(v.id))return '<div class="sample">Демо</div>'
+ return '<button class="preview" data-play="'+v.id+'" aria-label="Смотреть на YouTube"><img loading="lazy" alt="Открыть видео" src="https://i.ytimg.com/vi/'+v.id+'/mqdefault.jpg"></button>'
+}
+async function inspect(e){
+ const b=e.target.closest('button')
+ if(!b)return
+ const {id,play,history}=b.dataset
+ if(id)return run('save',{id})
+ const title=b.closest('article').querySelector('.info').firstChild.textContent
+ if(play){
+  if(!/^[-_a-zA-Z0-9]{11}$/.test(play))return
+  return openDialog(title,'<iframe width="800" height="450" src="https://www.youtube.com/embed/'+play+'" title="YouTube" referrerpolicy="strict-origin-when-cross-origin" allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>'+
+    '<p><a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v='+play+'">Открыть на YouTube ↗</a> · если встраивание недоступно</p>')
+ }
+ if(!history)return
+ try{
+  const data=await post('history',{id:history})
+  const cell=x=>x?'<td title="'+time(x.stamp)+'">'+num(x.views)+'</td><td>'+(x.delta>0?'+':'')+num(x.delta)+'</td>':'<td>—</td><td>—</td>'
+  openDialog(title,'<p>Последний замер за день по Лос-Анджелесу. Δ — изменение к предыдущему календарному дню. Прочерк означает, что данных нет.</p>'+
+   '<table><thead><tr><th>День</th><th>Ролик</th><th>Δ</th><th>Весь канал</th><th>Δ</th></tr></thead><tbody>'+
+   data.days.map(x=>'<tr><td>'+safe(x.day)+'</td>'+cell(x.video)+cell(x.channel)+'</tr>').join('')+'</tbody></table><h3>Где найдено</h3>'+
+   data.sources.map(x=>'<div>'+safe(x.day)+' · '+safe(x.source)+' · '+safe(x.query)+'</div>').join(''))
+ }catch(err){el('message').textContent=err.message}
+}
+
 function progress(d){
+ d.dates.forEach((day,i)=>{const label=el('when'+i);if(label)label.textContent=d.config.experiments[i].enabled?'По графику (PT) · '+day:'Отключено'})
+
  el('quota').textContent='Сегодня по PT · локально   Поиск '+(d.quota.search||0)+' / 100   ·   Прочие '+(d.quota.other||0)+' / 10000'
- el('status').textContent=(d.config.enabled?'Вкл':'Выкл')+' · выполнено попыток '+d.done+' · план '+d.planned+' · '+d.state
+ el('status').textContent=(d.config.enabled?'Вкл':'Выкл')+' · выполнено попыток '+d.done+' · обход '+d.regular+' + опыты '+(d.planned-d.regular)+' · '+d.state
  el('toggle').textContent=d.config.enabled?'Остановить':'Включить'
 }
 function setup(d){
  progress(d)
  if(config)return
  config=d.config
+ setupExperiments(d)
+ progress(d)
  el('budget').value=config.budget
  el('modes').value=config.modes.map(x=>x.join(' ')).join('\n')
  el('groups').innerHTML=config.topics.map((t,i)=>'<label class="group"><span>'+safe(t.name)+'</span><input aria-label="Лимит '+safe(t.name)+'" id="n'+i+'" type="number" min="0" max="100" value="'+t.budget+'" required><input aria-label="Запросы '+safe(t.name)+'" id="p'+i+'" value="'+safe(t.phrases.join(' | '))+'" required></label>').join('')
  el('rules').innerHTML=Object.entries(fields).map(([k,label])=>'<label>'+label+' <input type="number" min="0" id="r'+k+'" value="'+config[k]+'" required></label>').join('')
 }
 function picks(){
- page=0;el('query').value='';el('days').value='0';el('saved').checked=false;el('sort').value='picks'
+ page=0;el('source').value='';el('day').value='';el('query').value='';el('days').value='0';el('saved').checked=false;el('sort').value='picks'
 }
 el('show').onclick=()=>{picks();run()}
 el('toggle').onclick=()=>{
@@ -111,7 +179,7 @@ el('config').onsubmit=e=>{
  const modes=value('modes').trim().split(/\n/).map(line=>{const [n,o]=line.trim().split(/\s+/);return [+n,o]})
  const rules=Object.fromEntries(Object.keys(fields).map(k=>[k,+value('r'+k)]))
  picks()
- run('config',{...config,...rules,topics,modes,budget:+value('budget')})
+ run('config',{...config,...rules,topics,modes,reserve:+value('reserve'),start:value('anchor'),experiments:experimentSettings(),budget:+value('budget')})
 }
 setInterval(async()=>{
  if(busy||!config||!config.enabled||document.hidden)return
@@ -128,6 +196,8 @@ setInterval(async()=>{
 function display(d,query){
  el('demo').textContent=d.demo?'ДЕМО · вымышленные данные':''
  setup(d)
+ filters('source','Все исследования',d.sources)
+ filters('day','Все дни находок (PT)',d.days)
  el('heading').textContent=(value('sort')==='picks'?'Подборка · '+d.rows.length+'   /   ':'')+'В базе '+num(d.count)+'   ·   Отобрано '+d.saved
  el('query').replaceChildren(new Option('Все запросы',''),...d.queries.map(q=>new Option(q,q,false,q===query)))
  el('topics').replaceChildren(...d.plan.map(([name,q])=>{
@@ -137,10 +207,10 @@ function display(d,query){
   const link=(name,path)=>d.demo?safe(name):'<a target="_blank" rel="noopener" href="https://www.youtube.com/'+path+'">'+safe(name)+'</a>'
   let change=''
   if(v.previous!=null && v.views!=null)change=(v.views>=v.previous?' +':' ')+num(v.views-v.previous)+'<br>Было '+num(v.previous)+'<br>'+time(v.previous_at)
-  return '<article><div>'+link(v.title,'watch?v='+encodeURIComponent(v.id))+'<br>'+link(v.channel,'channel/'+encodeURIComponent(v.cid))+
+  return '<article>'+preview(v,d.demo)+'<div class="info">'+link(v.title,'watch?v='+encodeURIComponent(v.id))+'<br>'+link(v.channel,'channel/'+encodeURIComponent(v.cid))+
    ' · '+num(v.subs)+' подписчиков · канал с '+safe(v.created?.slice(0,10))+
    '<br><small>Выход '+safe(v.published.slice(0,10))+' · '+safe(v.duration.replace("PT","").toLowerCase())+' · лайки '+num(v.likes)+' · комментарии '+num(v.comments)+' · замер '+time(v.updated)+'</small></div>'+
-   '<div><b>'+num(v.views)+'</b><br><small>просмотров'+change+'</small></div><button data-id="'+safe(v.id)+'">'+(v.saved?'✓ Убрать':'Отобрать')+'</button></article>'
+   '<div><b>'+num(v.views)+'</b><br><small>просмотров'+change+'</small></div><div class="actions"><button data-history="'+safe(v.id)+'">По дням</button><button data-id="'+safe(v.id)+'">'+(v.saved?'✓ Убрать':'Отобрать')+'</button></div></article>'
  }).join('')||'<section>Нет совпадений. Проверьте критерии подборки или выберите «Просмотры» для всей базы.</section>'
  el('page').textContent=page+1;el('prev').disabled=!page;el('next').disabled=d.rows.length<=50
  el('notes').innerHTML=d.notes.map(n=>'<div><button data-remove="'+n.id+'">Удалить</button><small>'+time(n.stamp)+' · '+safe(n.kind)+'</small><br>'+safe(n.body)+'</div>').join('')
@@ -158,19 +228,21 @@ async function run(action,arg){
     if(action==='config')config=arg
     if(action==='note')el('body').value=''
     if(action==='search'){
-     page=0;query=arg.query;el('days').value='0';el('saved').checked=false
+     el('source').value='';el('day').value='';page=0;query=arg.query;el('days').value='0';el('saved').checked=false
      el('sort').value=arg.order==='date'?'date':'views'
     }
    }catch(e){msg=e.message}
   }
-  display(await post('list',{picks:value('sort')==='picks',page,query,days:+value('days'),saved:el('saved').checked,sort:value('sort')}),query)
+  display(await post('list',{source:value('source'),day:value('day'),picks:value('sort')==='picks',page,query,days:+value('days'),saved:el('saved').checked,sort:value('sort')}),query)
  }catch(e){msg=e.message}
  finally{document.querySelectorAll('form, #filters, #list, #topics').forEach(x=>x.inert=false);busy=false;el('message').textContent=msg;el('alert').textContent=action==='config'?msg:''}
 }
 el('search').onsubmit=e=>{e.preventDefault();run('search',{query:value('q').trim(),hours:+value('hours'),order:value('order'),language:value('lang')})}
 el('journal').onsubmit=e=>{e.preventDefault();run('note',{kind:value('kind'),body:value('body')})}
-el('filters').onchange=e=>{if(e.target===el('saved')&&e.target.checked)el('sort').value='views';page=0;run()}
-el('list').onclick=e=>{if(e.target.dataset.id)run('save',{id:e.target.dataset.id})}
+el('filters').onchange=e=>{if(e.target===el('source')||e.target===el('day')){
+ el('sort').value='views';el('query').value='';el('days').value='0';el('saved').checked=false
+ }if(e.target===el('saved')&&e.target.checked)el('sort').value='views';page=0;run()}
+el('list').onclick=inspect
 el('notes').onclick=e=>{if(e.target.dataset.remove&&confirm('Удалить запись?'))run('remove',{id:e.target.dataset.remove})}
 el('prev').onclick=()=>{if(!busy){page--;run()}}
 el('next').onclick=()=>{if(!busy){page++;run()}}
