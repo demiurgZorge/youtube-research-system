@@ -159,3 +159,32 @@ class AgentTest(unittest.TestCase):
             self.server.reports[path]=(0,html)
             c.request('GET',path)
             self.assertEqual(c.getresponse().status,404)
+
+    def test_links(self):
+        from urllib.parse import urlsplit
+        self.seed_metrics()
+        args = {'video_ids':['example1']}
+        demo_report = self.call('yt_report',args)
+        self.assertEqual(demo_report['rows'][0][-2:], [None,None])
+        self.server.demo = False
+        with closing(connect(self.server.path)) as db, db:
+            db.execute("UPDATE videos SET channel='A & B', cid='UC-Test_1' WHERE id='example1'")
+        report = self.call('yt_report',args)
+        row = dict(zip(report['columns'],report['rows'][0],strict=True))
+        self.assertEqual(row['cid'],'UC-Test_1')
+        self.assertEqual(row['video_url'],'https://www.youtube.com/watch?v=example1')
+        self.assertEqual(row['channel_url'],'https://www.youtube.com/channel/UC-Test_1')
+        for tool in ('yt_videos','yt_picks'):
+            item = next(v for v in self.call(tool,{})['items'] if v['id']=='example1')
+            self.assertEqual(item['channel_url'],row['channel_url'])
+            self.assertEqual(item['video_url'],row['video_url'])
+        compact = self.call('yt_report',dict(args,links=False))
+        self.assertNotIn('video_url',compact['columns'])
+        self.assertEqual(compact['rows'][0][-1],'UC-Test_1')
+        with closing(http.client.HTTPConnection(self.server.host,timeout=5)) as c:
+            c.request('GET',urlsplit(compact['url']).path)
+            html = c.getresponse().read().decode()
+            for field in ('video_url','channel_url'):
+                self.assertIn('href="'+row[field]+'"',html)
+            self.assertIn('A &amp; B',html)
+            self.assertNotIn('<script>',html)

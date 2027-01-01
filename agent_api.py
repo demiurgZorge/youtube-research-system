@@ -45,9 +45,9 @@ IDS = dict(type='array', items=string(64), minItems=1, maxItems=50, uniqueItems=
 WINDOW = dict(days=integer(1,29))
 TOOL_PAGE = dict(limit=integer(1,50),offset=integer(0,1000000))
 TOOLS = [
-    tool('yt_report','Готовый HTML-отчёт и краткая таблица. Верни URL без генерации HTML. '
+    tool('yt_report','HTML-отчёт url и строки с cid, video_url и channel_url. Для ссылок используй эти поля. '
          'Без фильтров — автоподборка, с фильтрами — вся база. Либо video_ids и days.',
-         dict(**TOOL_PAGE, **WINDOW, video_ids=IDS, source=string(), day=string(10),
+         dict(**TOOL_PAGE, **WINDOW, links=dict(type='boolean'), video_ids=IDS, source=string(), day=string(10),
               text=string(), channel_id=string(64),channel_days=integer(1,36500),
               min_views=integer(0,10**13), saved=dict(type='boolean'))),
     tool('yt_batch_history','Динамика 1–50 роликов и каналов одним вызовом. Без ID — автоподборка. '
@@ -163,10 +163,14 @@ def dispatch(db, name, args, server):
         state=auto.status(db)
         return dict(config=state['config'], next_dates=state['dates'],
                     sources=[r[0] for r in db.execute('SELECT DISTINCT source FROM discovery ORDER BY source')])
-    if name=='yt_videos':
-        return videos(db,args)
-    if name=='yt_picks':
-        return page(auto.shortlist(db,auto.status(db)['config'])[args.get('offset',0):],args)
+    if name in ('yt_videos','yt_picks'):
+        if name=='yt_videos':
+            result=videos(db,args)
+        else:
+            result=page(auto.shortlist(db,auto.status(db)['config'])[args.get('offset',0):],args)
+        for item in result['items']:
+            item.update(insights.youtube_links(item['id'],item['cid'],server.demo))
+        return result
     if name=='yt_history':
         data=history(db,args['video_id'])
         data['days']=data['days'][:args.get('days',7)]

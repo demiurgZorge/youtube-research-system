@@ -49,7 +49,7 @@ def interval(s):
 def choose(db, name, args, end):
     ids = args.get('video_ids')
     if ids is not None:
-        if name=='yt_report' and any(k not in ('video_ids','days') for k in args):
+        if name=='yt_report' and any(k not in ('video_ids','days','links') for k in args):
             raise ValueError('Для video_ids разрешён только параметр days')
         marks=','.join('?' for _ in ids)
         rows={r['id']:r for r in db.execute(f'SELECT * FROM videos WHERE id IN ({marks})', ids)}
@@ -134,23 +134,41 @@ def analysis(db,name,args,server):
         result['url']=publish(server,render(items,start,end,server.demo))
         result['measured']=sum(row[11] is not None for row in items)
         result['count']=len(items)
-        result['columns']=['id','title','channel','channel_days','from','to','views','delta','per_hour']
-        result['rows']=[[row[i] for i in (0,1,3,4,8,9,10,11,12)] for row in items]
+        result['columns']=['id','title','channel','channel_days','from','to','views','delta','per_hour','cid']
+        result['rows']=[[row[i] for i in (0,1,3,4,8,9,10,11,12,2)] for row in items]
+        if args.get('links', True):
+            result['columns'].extend(['video_url', 'channel_url'])
+            for compact, row in zip(result['rows'], items):
+                urls = youtube_links(row[0], row[2], server.demo)
+                compact.extend([urls['video_url'], urls['channel_url']])
         del result['channels'],result['channel_columns']
     return result
 
 
+def youtube_links(vid, cid, demo):
+    video = None if demo or not vid else 'https://www.youtube.com/watch?v=' + quote(vid, safe='')
+    channel = None if demo or not cid else 'https://www.youtube.com/channel/' + quote(cid, safe='')
+    return dict(video_url=video, channel_url=channel)
+
+
 def render(items,start,end,demo):
+    def link(text, url):
+        label = escape(text)
+        if not url:
+            return label
+        return f'<a href="{escape(url)}" target="_blank" rel="noopener noreferrer">{label}</a>'
+
+
     def fmt(value):
         return '—' if value is None else f'{value:,}'.replace(',',' ')
     def stamp(t):
         return datetime.fromtimestamp(t,timezone.utc).strftime('%Y-%m-%d %H:%M:%S') if t else '—'
     body=[]
     for vid,title,cid,channel,age,subs,published,n,first,last,views,delta,rate in items:
-        label=escape(title)
-        if not demo:
-            label=f'<a href="https://www.youtube.com/watch?v={quote(vid,safe="")}" target="_blank" rel="noreferrer">{label}</a>'
-        body.append(f"""<tr><td>{label}<small>{escape(channel)} · канал {fmt(age)} дн.
+        urls = youtube_links(vid, cid, demo)
+        label = link(title, urls['video_url'])
+        author = link(channel, urls['channel_url'])
+        body.append(f"""<tr><td>{label}<small>{author} · канал {fmt(age)} дн.
             · {fmt(subs)} подп.</small></td><td>{fmt(views)}</td><td>{fmt(delta)}</td>
             <td>{fmt(rate)}</td><td>{n}<small>{stamp(first)}<br>{stamp(last)}</small></td></tr>""")
     return f"""<!doctype html><html lang="ru"><meta charset="utf-8">
