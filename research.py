@@ -1,0 +1,156 @@
+"""Local YouTube research cache. All times except quota day are UTC."""
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+UTC = timezone.utc
+LIMITS = {'search': 100, 'other': 10000}
+
+
+def now():
+    return datetime.now(UTC)
+
+
+def pacific_day(t):
+    # US Pacific DST since 2007. Works on Windows without an IANA database.
+    def sunday(month, day, hour):
+        start = datetime(t.year, month, day, hour, tzinfo=UTC)
+        return start + timedelta(days=(6 - start.weekday()) % 7)
+    summer = sunday(3, 8, 10) <= t < sunday(11, 1, 9)
+    return (t - timedelta(hours=7 if summer else 8)).date().isoformat()
+
+
+def connect(path):
+    db = sqlite3.connect(path, timeout=10)
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+    PRAGMA foreign_keys=ON;
+    PRAGMA secure_delete=ON;
+    CREATE TABLE IF NOT EXISTS quota(day, bucket, used INTEGER, PRIMARY KEY(day,bucket));
+    CREATE TABLE IF NOT EXISTS videos(
+        id TEXT PRIMARY KEY, title, channel, cid, created, subs, published, duration,
+        views INTEGER, likes, comments, first_seen, updated, saved DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS hits(
+        video REFERENCES videos(id) ON DELETE CASCADE, query, stamp, PRIMARY KEY(video,query));
+    CREATE TABLE IF NOT EXISTS samples(
+        video REFERENCES videos(id) ON DELETE CASCADE, stamp, views, PRIMARY KEY(video,stamp));
+    CREATE INDEX IF NOT EXISTS sample_time ON samples(stamp);
+    CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, kind, body, stamp);
+    """)
+    purge(db)
+    return db
+
+
+def purge(db):
+    cutoff = int((now() - timedelta(days=29)).timestamp())
+    with db:
+        db.execute('DELETE FROM samples WHERE stamp<=?', (cutoff,))
+        db.execute('DELETE FROM hits WHERE stamp<=?', (cutoff,))
+        db.execute('DELETE FROM videos WHERE updated<=?', (cutoff,))
+        db.execute('UPDATE videos SET first_seen=updated WHERE first_seen<=?', (cutoff,))
+
+
+def usage(db):
+    return dict(db.execute('SELECT bucket,used FROM quota WHERE day=?', (pacific_day(now()),)))
+
+
+def reserve(db, bucket):
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        day = pacific_day(now())
+        db.execute('INSERT OR IGNORE INTO quota VALUES (?,?,0)', (day, bucket))
+        if not db.execute('UPDATE quota SET used=used+1 WHERE day=? AND bucket=? AND used<?',
+                          (day, bucket, LIMITS[bucket])).rowcount:
+            raise ValueError('Достигнут локальный лимит ' + bucket)
+
+
+def fetch(key, method, **params):
+    if not key:
+        raise ValueError('Для поиска перезапустите с ключом YouTube Data API.')
+    url = 'https://www.googleapis.com/youtube/v3/' + method + '?' + urlencode(params)
+    try:
+        with urlopen(Request(url, headers={'X-Goog-Api-Key': key}), timeout=20) as response:
+            return json.load(response)['items']
+    except HTTPError as err:
+        try:
+            reason = json.load(err)['error']['errors'][0]['reason']
+        except (ValueError, KeyError, IndexError, TypeError):
+            reason = ''
+        if reason not in ('quotaExceeded','dailyLimitExceeded','rateLimitExceeded',
+                          'keyInvalid','accessNotConfigured','forbidden','badRequest'):
+            reason = 'Проверьте ключ, ограничения и квоты в Google Cloud'
+        raise ValueError(f'YouTube HTTP {err.code} · {reason}') from None
+    except (OSError, KeyError, ValueError):
+        raise ValueError('Не удалось получить ответ YouTube. Проверьте сеть.') from None
+
+
+def number(stats, key):
+    return int(stats[key]) if key in stats else None
+
+
+class Collector:
+    def __init__(self, db, api):
+        self.db, self.api = db, api
+
+    def call(self, method, **params):
+        reserve(self.db, 'search' if method == 'search' else 'other')
+        return self.api(method, **params)
+
+    def search(self, query, hours=168, order='viewCount', language=''):
+        query = query.strip()
+        if not 0 < len(query) <= 200 or not 1 <= hours <= 87600:
+            raise ValueError('Укажите запрос и окно от 1 до 87600 часов.')
+        if order not in ('viewCount', 'date', 'relevance'):
+            raise ValueError('Неверная сортировка')
+        since = now() - timedelta(hours=hours)
+        options = {'relevanceLanguage': language} if language else {}
+        found = self.call('search', part='snippet', q=query, type='video', maxResults=50,
+                          order=order, publishedAfter=since.strftime('%Y-%m-%dT%H:%M:%SZ'), **options)
+        return self.refresh([v['id']['videoId'] for v in found], query)
+
+    def refresh(self, ids, query=None):
+        ids = list(dict.fromkeys(ids))
+        total = new = 0
+        for offset in range(0, len(ids), 50):
+            batch = ids[offset:offset+50]
+            items = self.call('videos', part='snippet,contentDetails,statistics', id=','.join(batch))
+            cids = sorted({v['snippet']['channelId'] for v in items})
+            channels = {c['id']: c for c in self.call('channels', part='snippet,statistics',
+                                                     id=','.join(cids))} if cids else {}
+            stamp = int(now().timestamp())
+            with self.db as db:
+                for missing in set(batch) - {v['id'] for v in items}:
+                    db.execute('DELETE FROM videos WHERE id=?', (missing,))
+                for v in items:
+                    vid, info, stats = v['id'], v['snippet'], v.get('statistics', {})
+                    cid = info['channelId']
+                    c = channels.get(cid, {})
+                    cs = c.get('statistics', {})
+                    subs = None if cs.get('hiddenSubscriberCount') else number(cs, 'subscriberCount')
+                    views = number(stats, 'viewCount')
+                    new += db.execute('INSERT OR IGNORE INTO videos(id,first_seen) VALUES(?,?)',
+                                      (vid, stamp)).rowcount
+                    db.execute("""UPDATE videos SET title=?,channel=?,cid=?,created=?,subs=?,
+                        published=?,duration=?,views=?,likes=?,comments=?,updated=? WHERE id=?""",
+                        (info['title'], info['channelTitle'], cid, c.get('snippet', {}).get('publishedAt'),
+                         subs, info['publishedAt'], v['contentDetails']['duration'], views,
+                         number(stats,'likeCount'), number(stats,'commentCount'), stamp, vid))
+                    db.execute('INSERT OR REPLACE INTO samples VALUES(?,?,?)', (vid, stamp, views))
+                    if query:
+                        db.execute('INSERT OR REPLACE INTO hits VALUES(?,?,?)', (vid, query, stamp))
+                    total += 1
+        return f'Получено {total} · впервые в базе {new}'
+
+
+def results(db, query='', days=0, saved=False, sort='views', page=0):
+    order = {'views':'views','date':'published','recent':'first_seen','young':'created'}[sort]
+    cutoff = (now() - timedelta(days=days)).isoformat() if days else ''
+    sql = f"""SELECT v.*, (SELECT views FROM samples WHERE video=v.id AND stamp<v.updated
+                ORDER BY stamp DESC LIMIT 1) previous,
+                (SELECT max(stamp) FROM samples WHERE video=v.id AND stamp<v.updated) previous_at
+              FROM videos v WHERE (?='' OR id IN (SELECT video FROM hits WHERE query=?))
+              AND (?='' OR created>=?) AND saved>=? ORDER BY {order} DESC,id LIMIT 51 OFFSET ?"""
+    return [dict(r) for r in db.execute(sql,(query,query,cutoff,cutoff,int(saved),page*50))]

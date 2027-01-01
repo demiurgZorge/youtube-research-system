@@ -1,0 +1,106 @@
+<!doctype html><html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Обзор · YouTube Research</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1440px;background:#f4f5f7;color:#19293c;font:15px/1.5 system-ui;padding:0 4% 42px}
+header,.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header{padding:25px 0;justify-content:space-between}
+strong{font-size:20px;letter-spacing:-.6px}b{color:#166459}small,#quota{color:#576679;font-size:13px}
+section,article{background:white;padding:20px;border:1px solid #dde3e8;border-radius:12px;margin-bottom:16px}
+h2{font-size:22px;margin:18px 0 12px}input,button,select,textarea{font:inherit;border:1px solid #cdd6df;background:white;border-radius:7px;padding:9px;color:inherit}
+button{cursor:pointer;font-weight:550}button:hover{border-color:#087568;color:#087568}button.primary{background:#11695e;color:white;border:1px solid #11695e;padding-inline:22px}
+button:disabled{opacity:.5}#q,textarea{flex:1;min-width:190px}#topics{margin-top:14px}#topics button{font-size:13px;padding:5px 9px;background:#f4f7fa;border:0}
+#message{color:#9a4810;margin:12px 0 0}#message:empty{display:none}#list{margin-top:16px}article{display:grid;grid-template-columns:1fr 160px 120px;gap:15px;align-items:center;margin-bottom:7px;padding:15px}
+a{color:#153457;text-decoration:none}a:hover{text-decoration:underline}article a:first-child{font-weight:650}
+#notes{white-space:pre-wrap;overflow-wrap:anywhere}#notes div{padding:10px;border-bottom:1px solid #eee}
+#notes button{float:right;font-size:12px}details{margin-top:28px}summary{cursor:pointer;font-weight:bold}#demo{color:#964b08}
+@media(max-width:800px){article{grid-template-columns:1fr auto}article div:first-child{grid-column:span 2}select{max-width:100%}}
+</style>
+<header><strong>Обзор <b> / YouTube Research</b></strong><span id="demo"></span><span id="quota"></span></header>
+<section>
+<form id="search" class="row">
+<input id="q" placeholder="Что исследуем сегодня?" maxlength="200" required aria-label="Поисковый запрос">
+<select id="hours" aria-label="Окно публикации"></select>
+<select id="order" aria-label="Порядок поиска"><option value="viewCount">По просмотрам</option><option value="date">Сначала новые</option><option value="relevance">По релевантности</option></select>
+<select id="lang" aria-label="Предпочтительный язык"><option value="">Любой язык</option></select>
+<button class="primary">Найти</button></form>
+<div class="row" id="topics"></div>
+<div role="status" id="message"></div>
+</section>
+<h2 id="heading">Материалы</h2>
+<div class="row" id="filters">
+<select id="query" aria-label="Фильтр по запросу"></select>
+<select id="days" aria-label="Возраст канала"><option value="0">Любой возраст канала</option><option value="30">До 30 дней</option><option value="90">До 90 дней</option><option value="365">До года</option></select>
+<select id="sort" aria-label="Сортировка базы"><option value="views">Просмотры</option><option value="date">Дата выхода</option><option value="recent">Дата находки</option><option value="young">Молодые каналы</option></select>
+<label><input id="saved" type="checkbox"> Отобранные</label>
+<button id="refresh">Обновить до 50 отобранных</button></div>
+<div id="list"></div><div class="row"><button id="prev">Назад</button><span id="page"></span><button id="next">Далее</button></div>
+<details open><summary>Личный журнал · хранится отдельно от YouTube</summary>
+<section><form id="journal" class="row"><select id="kind"><option>Наблюдение</option><option>Гипотеза</option><option>Партнёр</option><option>Покупатель</option><option>Эксперимент</option><option>Результат</option></select>
+<textarea id="body" required maxlength="3000" placeholder="Своя идея и следующий шаг. Не копируйте данные YouTube."></textarea><button>Записать</button></form>
+<div id="notes"></div></section></details>
+<script>
+const el=id=>document.getElementById(id), value=id=>el(id).value
+const safe=s=>String(s??'—').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const num=n=>n==null?'—':n.toLocaleString('ru')
+const time=t=>new Date(t*1000).toLocaleString('ru')
+for(const n of [12,24,72,168,720,8760])el('hours').add(new Option(n+' ч',n,false,n===168))
+for(const code of ['ru','en','es','zh-Hans','hi','ko','ja','ar'])el('lang').add(new Option(code,code))
+let page=0,busy=false
+async function post(path,arg){
+ const r=await fetch('/'+path,{method:'POST',headers:{'X-Local':'__TOKEN__','Content-Type':'application/json'},body:JSON.stringify(arg)})
+ if(!r.ok)throw Error('Перезагрузите страницу')
+ const data=await r.json()
+ if(data.error)throw Error(data.error)
+ return data
+}
+function display(d,query){
+ el('demo').textContent=d.demo?'ДЕМО · вымышленные данные':''
+ el('quota').textContent='Сегодня по PT · локально   Поиск '+(d.quota.search||0)+' / '+d.limits.search+'   ·   Прочие '+(d.quota.other||0)+' / '+d.limits.other
+ el('heading').textContent='В базе '+num(d.count)+'   ·   Отобрано '+d.saved
+ el('query').replaceChildren(new Option('Все запросы',''),...d.queries.map(q=>new Option(q,q,false,q===query)))
+ el('topics').replaceChildren(...d.plan.map(([name,q])=>{
+  const b=document.createElement('button');b.textContent=name;b.title=q;b.onclick=()=>{el('q').value=q;el('q').focus()};return b}))
+ if(query && !d.queries.includes(query))el('query').add(new Option(query,query,true,true))
+ el('list').innerHTML=d.rows.slice(0,50).map(v=>{
+  const link=(name,path)=>d.demo?safe(name):'<a target="_blank" rel="noopener" href="https://www.youtube.com/'+path+'">'+safe(name)+'</a>'
+  let change=''
+  if(v.previous!=null && v.views!=null)change='<br>Было '+num(v.previous)+'<br>'+time(v.previous_at)
+  return '<article><div>'+link(v.title,'watch?v='+encodeURIComponent(v.id))+'<br>'+link(v.channel,'channel/'+encodeURIComponent(v.cid))+
+   ' · '+num(v.subs)+' подписчиков · канал с '+safe(v.created?.slice(0,10))+
+   '<br><small>Выход '+safe(v.published.slice(0,10))+' · '+safe(v.duration.replace("PT","").toLowerCase())+' · лайки '+num(v.likes)+' · комментарии '+num(v.comments)+' · замер '+time(v.updated)+'</small></div>'+
+   '<div><b>'+num(v.views)+'</b><br><small>просмотров'+change+'</small></div><button data-id="'+safe(v.id)+'">'+(v.saved?'✓ Убрать':'Отобрать')+'</button></article>'
+ }).join('')||'<section>Нет материалов. Выберите тему и нажмите «Найти» или измените фильтры.</section>'
+ el('page').textContent=page+1;el('prev').disabled=!page;el('next').disabled=d.rows.length<=50
+ el('notes').innerHTML=d.notes.map(n=>'<div><button data-remove="'+n.id+'">Удалить</button><small>'+time(n.stamp)+' · '+safe(n.kind)+'</small><br>'+safe(n.body)+'</div>').join('')
+}
+async function run(action,arg){
+ if(busy)return
+ busy=true
+ el('message').textContent='Загрузка…'
+ document.querySelectorAll('form, #filters, #list, #topics').forEach(x=>x.inert=true)
+ let msg='',query=value('query')
+ try{
+  if(action){
+   try{
+    const r=await post(action,arg);msg=r.message||''
+    if(action==='note')el('body').value=''
+    if(action==='search'){
+     page=0;query=arg.query;el('days').value='0';el('saved').checked=false
+     el('sort').value=arg.order==='date'?'date':'views'
+    }
+   }catch(e){msg=e.message}
+  }
+  display(await post('list',{page,query,days:+value('days'),saved:el('saved').checked,sort:value('sort')}),query)
+ }catch(e){msg=e.message}
+ finally{document.querySelectorAll('form, #filters, #list, #topics').forEach(x=>x.inert=false);busy=false;el('message').textContent=msg}
+}
+el('search').onsubmit=e=>{e.preventDefault();run('search',{query:value('q').trim(),hours:+value('hours'),order:value('order'),language:value('lang')})}
+el('journal').onsubmit=e=>{e.preventDefault();run('note',{kind:value('kind'),body:value('body')})}
+el('filters').onchange=()=>{page=0;run()}
+el('list').onclick=e=>{if(e.target.dataset.id)run('save',{id:e.target.dataset.id})}
+el('notes').onclick=e=>{if(e.target.dataset.remove&&confirm('Удалить запись?'))run('remove',{id:e.target.dataset.remove})}
+el('prev').onclick=()=>{if(!busy){page--;run()}}
+el('next').onclick=()=>{if(!busy){page++;run()}}
+el('refresh').onclick=()=>run('refresh',{})
+run()
+</script></html>
