@@ -74,17 +74,88 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(self.call('yt_status',{})['quota'],{'search':1,'other':2})
 
     def test_stdio(self):
-        for f in ('agent_api.py','qwen_mcp.py','automation.py','research.py','experiments.json','plan.json'):
+        for f in ('agent_api.py','insights.py','qwen_mcp.py','automation.py','research.py','experiments.json','plan.json'):
             copy(Path(__file__).with_name(f),self.root)
         payload=[('initialize',{'protocolVersion':'2025-06-18'}),('tools/list',{}),
-                 ('tools/call',dict(name='yt_status')),('tools/call',dict(name='yt_search_live',arguments={'query':'x'}))]
+                 ('tools/call',dict(name='yt_report')),('tools/call',dict(name='yt_search_live',arguments={'query':'x'}))]
         lines=[json.dumps(dict(jsonrpc='2.0',id=i,method=m,params=p)) for i,(m,p) in enumerate(payload)]
         lines.insert(1,'{"jsonrpc":"2.0","method":"notifications/initialized"}')
         proc=subprocess.run([sys.executable,'qwen_mcp.py','--port',str(self.server.server_port)],
                             input='\n'.join(lines)+'\n',text=True,capture_output=True,cwd=self.root,timeout=10,check=True)
         init,listing,read,denied=[json.loads(s)['result'] for s in proc.stdout.splitlines()]
         self.assertEqual(init['protocolVersion'],'2025-06-18')
-        self.assertEqual(len(listing['tools']),8)
+        self.assertEqual(len(listing['tools']),13)
         self.assertTrue(json.loads(read['content'][0]['text'])['demo'])
         self.assertTrue(denied['isError'])
         self.assertNotIn(self.server.agent_token,proc.stdout)
+
+    def seed_metrics(self):
+        from research import Collector, now
+        stamp=int(now().timestamp())-60
+        with closing(connect(self.server.path)) as db, db:
+            Collector(db,demo).search('кот')
+            db.execute("UPDATE videos SET cid='example1' WHERE id='example2'")
+            db.execute("UPDATE videos SET title='<script>bad()</script>' WHERE id='example1'")
+            db.execute("UPDATE videos SET updated=?", (stamp,))
+            db.execute("DELETE FROM samples")
+            db.execute("DELETE FROM channel_samples")
+            db.executemany("INSERT INTO samples VALUES (?,?,?)",[
+                ('example1',stamp-7200,100),('example1',stamp-3600,200),
+                ('example1',stamp,190),('example2',stamp,500)])
+            db.executemany("INSERT INTO channel_samples VALUES (?,?,?)",[
+                ('example1',stamp-7200,600),('example1',stamp,1000)])
+        return stamp
+
+    def test_batch(self):
+        self.seed_metrics()
+        before=self.call('yt_status',{})['quota']
+        batch=self.call('yt_batch_history',dict(video_ids=['example2','example1','absent'],daily=True))
+        self.assertEqual(batch['missing'],['absent'])
+        self.assertEqual(len(batch['channels']),1)
+        self.assertEqual(batch['channels'][0][-2:], [400,200])
+        self.assertEqual(batch['rows'][0][-2:], [None,None])
+        self.assertEqual(batch['rows'][1][-2:], [90,45])
+        self.assertTrue(batch['daily_pt']['videos']['example1'])
+        self.assertEqual(before,self.call('yt_status',{})['quota'])
+        for bad in [[],[1],['x','x'],['x']*51,'abc']:
+            self.call('yt_batch_history',dict(video_ids=bad),400)
+        self.call('yt_report',dict(video_ids=['example1'],source='other'),400)
+
+    def test_since(self):
+        stamp=self.seed_metrics()
+        for seconds in (3600,1800):
+            r=self.call('yt_changes',dict(since=stamp-seconds))
+            self.assertEqual(r['rows'][0][11:13],[-10,-10])
+        self.assertEqual(self.call('yt_changes',dict(since=stamp+1))['rows'],[])
+        self.call('yt_changes',dict(since=0,source='absent'))
+
+    def test_sources(self):
+        self.seed_metrics()
+        by_channel=self.call('yt_channel_videos',dict(channel_id='example1',limit=1))
+        self.assertEqual(by_channel['next_offset'],1)
+        self.assertEqual(by_channel['rows'][0][0],'example2')
+        runs=self.call('yt_experiment_results',dict(source='Вручную'))
+        self.assertEqual(runs['runs'][0][1],4)
+        self.assertEqual(len(self.call('yt_experiment_results',
+                                      dict(source='Вручную',day=runs['runs'][0][0]))['rows']),4)
+        self.assertEqual(self.call('yt_experiment_results',dict(source='x'))['rows'],[])
+
+    def test_report(self):
+        from urllib.parse import urlsplit
+        self.seed_metrics()
+        report=self.call('yt_report',dict(channel_days=90,min_views=1000))
+        self.assertEqual(report['count'],2)
+        self.assertEqual(report['measured'],1)
+        path=urlsplit(report['url']).path
+        with closing(http.client.HTTPConnection(self.server.host,timeout=5)) as c:
+            c.request('GET',path)
+            response=c.getresponse()
+            self.assertEqual(response.status,200)
+            html=response.read().decode()
+            self.assertIn('&lt;script&gt;',html)
+            self.assertNotIn('<script>',html)
+            self.assertNotIn(self.server.agent_token,html)
+            self.assertIn('Демо',html)
+            self.server.reports[path]=(0,html)
+            c.request('GET',path)
+            self.assertEqual(c.getresponse().status,404)

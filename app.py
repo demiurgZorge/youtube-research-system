@@ -12,6 +12,7 @@ from datetime import timedelta
 import threading
 import automation as auto
 import agent_api
+import insights
 
 from research import history, Collector, connect, fetch, now, results, usage, LIMITS
 
@@ -89,6 +90,11 @@ def action(db, api, name, arg):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def log_request(self, code='-', size='-'):
+        # Do not persist capability links in the access log.
+        if not getattr(self,'path','').startswith('/reports/'):
+            super().log_request(code,size)
+
     def send(self, body, mime='application/json', status=200):
         self.send_response(status)
         self.send_header('Content-Type', mime+'; charset=utf-8')
@@ -98,6 +104,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body.encode())
 
     def do_GET(self):
+        if self.path.startswith('/reports/'):
+            return insights.show(self)
         if self.path.startswith(agent_api.PREFIX):
             return agent_api.handle(self)
         if self.path != '/' or self.headers.get('Host') != self.server.host:

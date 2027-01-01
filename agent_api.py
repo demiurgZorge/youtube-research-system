@@ -7,6 +7,7 @@ from contextlib import closing
 from datetime import date, timedelta
 
 import automation as auto
+import insights
 from research import Collector, LIMITS, connect, history, now, pacific_day, usage
 
 PREFIX = '/api/v1/'
@@ -40,7 +41,26 @@ def tool(name, description, fields=None, required=()):
 
 PAGE = dict(limit=integer(1,30), offset=integer(0,1000000))
 ID = dict(video_id=string(64))
+IDS = dict(type='array', items=string(64), minItems=1, maxItems=50, uniqueItems=True)
+WINDOW = dict(days=integer(1,29))
+TOOL_PAGE = dict(limit=integer(1,50),offset=integer(0,1000000))
 TOOLS = [
+    tool('yt_report','Готовый HTML-отчёт и краткая таблица. Верни URL без генерации HTML. '
+         'Без фильтров — автоподборка, с фильтрами — вся база. Либо video_ids и days.',
+         dict(**TOOL_PAGE, **WINDOW, video_ids=IDS, source=string(), day=string(10),
+              text=string(), channel_id=string(64),channel_days=integer(1,36500),
+              min_views=integer(0,10**13), saved=dict(type='boolean'))),
+    tool('yt_batch_history','Динамика 1–50 роликов и каналов одним вызовом. Без ID — автоподборка. '
+         'По умолчанию 7 суток. daily=true добавляет последние замеры по дням PT.',
+         dict(video_ids=IDS, **WINDOW, daily=dict(type='boolean'))),
+    tool('yt_channel_videos','Ролики канала из базы и их динамика. channel_id — значение cid.',
+         dict(**TOOL_PAGE, **WINDOW, channel_id=string(64)),['channel_id']),
+    tool('yt_experiment_results','Находки исследования и динамика. source из yt_plan, day — день находки YYYY-MM-DD PT. '
+         'runs содержит пары дата и число уникальных видео.',
+         dict(**TOOL_PAGE, **WINDOW, source=string(), day=string(10)),['source']),
+    tool('yt_changes','Обновлённые ролики с since (Unix-секунды, включительно). '
+         'Прирост от последнего известного замера на границе или ранее, проверь from.',
+         dict(**TOOL_PAGE,since=integer(0,10**10),source=string()),['since']),
     tool('yt_status','Локальная база, квота, автосбор, наличие демоданных.'),
     tool('yt_plan','Темы, фразы, гипотезы, расписание и доступные источники.'),
     tool('yt_videos','Поиск только в базе. text — часть названия видео или канала, '
@@ -74,7 +94,11 @@ def validate(spec, args):
         raise ValueError('Проверьте имена и обязательные параметры')
     for key, value in args.items():
         field = fields[key]
-        if field['type']=='integer':
+        if field['type']=='array':
+            ok = (isinstance(value,list) and field['minItems']<=len(value)<=field['maxItems']
+                  and all(isinstance(i,str) and i.strip() and len(i)<=field['items']['maxLength']
+                          for i in value) and len(set(value))==len(value))
+        elif field['type']=='integer':
             ok = type(value) is int and field['minimum']<=value<=field['maximum']
         elif field['type']=='boolean':
             ok = type(value) is bool
@@ -127,6 +151,8 @@ def dispatch(db, name, args, server):
     if not spec:
         raise LookupError('Неизвестный инструмент')
     validate(spec,args)
+    if name in insights.NAMES:
+        return insights.analysis(db,name,args,server)
     if name=='yt_status':
         state = auto.status(db)
         state.pop('config')
