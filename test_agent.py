@@ -55,6 +55,24 @@ class AgentTest(unittest.TestCase):
         self.call('yt_videos',{'offset':-1},400)
         self.assertEqual(self.call('yt_status',{})['quota'],{})
 
+    def test_channel_tools(self):
+        cid = dict(channel_id='example1')
+        for name,extra in [('import',{}),('comments',dict(video_id='example1')),('watch',dict(hours=6))]:
+            self.call('yt_channel_'+name,extra if name=='comments' else {**cid,**extra},403)
+        self.server.live=True
+        self.assertEqual(self.call('yt_channel_import',cid)['requests'],3)
+        self.assertEqual(len(self.call('yt_channel_comments',dict(video_id='example1'))['items']),1)
+        self.call('yt_channel_watch',dict(**cid,hours=5),400)
+        self.call('yt_channel_watch',dict(**cid,hours=12))
+        self.server.live=False
+        self.assertEqual(self.call('yt_channel_watches',{})['items'][0]['hours'],12)
+        self.assertEqual(self.call('yt_channel_profile',cid)['cached'],1)
+        self.assertIn('/reports/',self.call('yt_channel_report',cid)['url'])
+        self.assertEqual(self.call('yt_channel_timeline',cid)['samples'],1)
+        self.call('yt_channel_unwatch',cid)
+        self.assertEqual(self.call('yt_channel_watches',{})['items'],[])
+        self.assertEqual(self.call('yt_status',{})['quota'],{'other':4})
+
     def test_database(self):
         self.server.live=True
         self.call('yt_search_live',{'query':'кот'})
@@ -74,7 +92,7 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(self.call('yt_status',{})['quota'],{'search':1,'other':2})
 
     def test_stdio(self):
-        for f in ('agent_api.py','insights.py','qwen_mcp.py','automation.py','research.py','experiments.json','plan.json'):
+        for f in ('agent_api.py','channels.py','insights.py','qwen_mcp.py','automation.py','research.py','experiments.json','plan.json'):
             copy(Path(__file__).with_name(f),self.root)
         payload=[('initialize',{'protocolVersion':'2025-06-18'}),('tools/list',{}),
                  ('tools/call',dict(name='yt_report')),('tools/call',dict(name='yt_search_live',arguments={'query':'x'}))]
@@ -84,7 +102,7 @@ class AgentTest(unittest.TestCase):
                             input='\n'.join(lines)+'\n',text=True,capture_output=True,cwd=self.root,timeout=10,check=True)
         init,listing,read,denied=[json.loads(s)['result'] for s in proc.stdout.splitlines()]
         self.assertEqual(init['protocolVersion'],'2025-06-18')
-        self.assertEqual(len(listing['tools']),13)
+        self.assertEqual(len(listing['tools']),18)
         self.assertTrue(json.loads(read['content'][0]['text'])['demo'])
         self.assertTrue(denied['isError'])
         self.assertNotIn(self.server.agent_token,proc.stdout)

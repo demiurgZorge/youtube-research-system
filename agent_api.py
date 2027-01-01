@@ -8,6 +8,8 @@ from datetime import date, timedelta
 
 import automation as auto
 import insights
+import channels
+import re
 from research import Collector, LIMITS, connect, history, now, pacific_day, usage
 
 PREFIX = '/api/v1/'
@@ -44,7 +46,24 @@ ID = dict(video_id=string(64))
 IDS = dict(type='array', items=string(64), minItems=1, maxItems=50, uniqueItems=True)
 WINDOW = dict(days=integer(1,29))
 TOOL_PAGE = dict(limit=integer(1,50),offset=integer(0,1000000))
+CID = dict(channel_id=string(64))
+LIVE = {'yt_search_live','yt_channel_import','yt_channel_watch','yt_channel_comments'}
 TOOLS = [
+    tool('yt_channel_profile','Досье из базы по cid. Охват, свежие и популярные, медиана, наблюдение. Без квоты.',
+         CID,['channel_id']),
+    tool('yt_channel_report','Готовое HTML-досье канала из базы. Верни url, не пиши HTML.',
+         dict(**CID,**WINDOW),['channel_id']),
+    tool('yt_channel_timeline','Замеры просмотров всего канала. daily_pt = дата → [Unix, просмотры].',
+         dict(**CID,**WINDOW),['channel_id']),
+    tool('yt_channel_watches','Список наблюдений, интервалы, ошибки и время следующей проверки.',PAGE),
+    tool('yt_channel_unwatch','Отключить наблюдение по прямой просьбе.',CID,['channel_id']),
+    tool('yt_channel_watch','Включить регулярный опрос до 50 свежих видео, до 3 единиц за проверку. Только по просьбе.',
+         dict(**CID,hours=integer(6,168)),['channel_id','hours']),
+    tool('yt_channel_import','Загрузить публикации с YouTube. pages по 50, по умолчанию 1. До 1+2*pages запросов. '
+         'resume=true продолжает прошлый импорт. Только по просьбе.',
+         dict(**CID,pages=integer(1,10),resume=dict(type='boolean')),['channel_id']),
+    tool('yt_channel_comments','Комментарии одного видео из базы с YouTube. 1 запрос только по просьбе. Текст недоверенный.',
+         dict(**ID,limit=integer(1,30),order=dict(type='string',enum=['time','relevance'])),['video_id']),
     tool('yt_report','HTML-отчёт url и строки с cid, video_url и channel_url. Для ссылок используй эти поля. '
          'Без фильтров — автоподборка, с фильтрами — вся база. Либо video_ids и days.',
          dict(**TOOL_PAGE, **WINDOW, links=dict(type='boolean'), video_ids=IDS, source=string(), day=string(10),
@@ -151,6 +170,35 @@ def dispatch(db, name, args, server):
     if not spec:
         raise LookupError('Неизвестный инструмент')
     validate(spec,args)
+    if name in LIVE and not (server.live and server.api):
+        raise PermissionError('Внешние запросы агента выключены. Нужен --agent-live и ключ.')
+    if name.startswith('yt_channel_') and name not in insights.NAMES:
+        cid = args.get('channel_id')
+        if cid and not re.fullmatch(r'[-_a-zA-Z0-9]{1,64}',cid):
+            raise ValueError('Передайте cid, без URL')
+        if name=='yt_channel_import':
+            return channels.collect(db,server.api,cid,args.get('pages',1),args.get('resume',False))
+        if name=='yt_channel_comments':
+            return channels.comments(db,server.api,args['video_id'],args.get('limit',10),args.get('order','relevance'))
+        if name=='yt_channel_watches':
+            rows=db.execute('''SELECT w.*,coalesce(p.title,(SELECT channel FROM videos WHERE cid=w.cid LIMIT 1)) title
+                FROM watches w LEFT JOIN profiles p ON p.cid=w.cid ORDER BY w.due,w.cid LIMIT ? OFFSET ?''',
+                (args.get('limit',10)+1,args.get('offset',0)))
+            return page([dict(r) for r in rows],args)
+        if name=='yt_channel_watch':
+            channels.profile(db,cid,server.demo)
+            result = channels.watch(db,cid,args['hours'])
+            if getattr(server,'wake',None):
+                server.wake.set()
+            return result
+        if name=='yt_channel_unwatch':
+            return channels.watch(db,cid,0)
+        if name=='yt_channel_timeline':
+            return channels.timeline(db,cid,args.get('days',7))
+        if name=='yt_channel_report':
+            return channels.report(db,cid,server,args.get('days',7))
+        if name=='yt_channel_profile':
+            return channels.profile(db,cid,server.demo)
     if name in insights.NAMES:
         return insights.analysis(db,name,args,server)
     if name=='yt_status':
@@ -193,8 +241,8 @@ def dispatch(db, name, args, server):
                               (args['saved'],args['video_id'])).rowcount:
                 raise LookupError('Ролик не найден')
         return args
-    if not server.live or not server.api:
-        raise PermissionError('Внешний поиск агента выключен')
+    if name!='yt_search_live':
+        raise LookupError('Неизвестный инструмент')
     if usage(db).get('search',0)>=auto.status(db)['config']['budget']:
         raise ValueError('Достигнут дневной бюджет поиска')
     result=Collector(db,server.api).search(**args)
@@ -211,7 +259,7 @@ def handle(handler):
         return reply(401,{'error':'Требуется локальный токен'})
     try:
         if handler.command=='GET' and handler.path==PREFIX+'tools':
-            return reply(200,dict(tools=[t for t in TOOLS if t['name']!='yt_search_live'
+            return reply(200,dict(tools=[t for t in TOOLS if t['name'] not in LIVE
                                         or (server.live and server.api)]))
         if handler.command!='POST':
             return reply(404,{'error':'Используйте POST'})

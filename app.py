@@ -13,6 +13,8 @@ import threading
 import automation as auto
 import agent_api
 import insights
+import channels
+from types import SimpleNamespace
 
 from research import history, Collector, connect, fetch, now, results, usage, LIMITS
 
@@ -25,6 +27,10 @@ TOKEN = secrets.token_hex(24)
 def demo(method, **args):
     ids = ['example' + str(i) for i in range(1, 5)]
     titles = ['Ночью через Анды', 'Загадка старого моста', 'Как работает шлюз', 'Два дня на товарном поезде']
+    if method == 'playlistItems':
+        return [dict(contentDetails=dict(videoId=args['playlistId']))]
+    if method == 'commentThreads':
+        return [dict(snippet=dict(topLevelComment=dict(snippet=dict(textDisplay='Демо · Когда продолжение?',likeCount=2))))]
     if method == 'search':
         return [{'id': {'videoId': i}} for i in ids]
     items = []
@@ -32,8 +38,8 @@ def demo(method, **args):
         i = ids.index(vid)
         stamp = (now() - timedelta(days=(i+1)*(1 if method=='videos' else 44))).isoformat()
         items.append(dict(id=vid, snippet=dict(title=titles[i], channelTitle='Пример '+str(i+1),
-                          channelId=vid,publishedAt=stamp), contentDetails=dict(duration='PT3M20S'),
-                          statistics=dict(viewCount=1000*(i+1),subscriberCount=500+i,likeCount=15)))
+                          channelId=vid,publishedAt=stamp), contentDetails=dict(duration='PT3M20S',relatedPlaylists=dict(uploads=vid)),
+                          statistics=dict(videoCount=1,viewCount=1000*(i+1),subscriberCount=500+i,likeCount=15)))
     return items
 
 
@@ -124,8 +130,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(400)
             arg = json.loads(self.rfile.read(size))
             with closing(connect(self.server.path)) as db:
-                result = action(db, self.server.api, self.path[1:], arg)
-        except (ValueError, TypeError, KeyError, OverflowError, sqlite3.Error) as e:
+                name = self.path[1:]
+                if name.startswith('yt_channel_') and name!='yt_channel_report':
+                    # Same-origin UI actions are independent of agent permissions.
+                    ui = SimpleNamespace(api=self.server.api,live=True,demo=self.server.demo)
+                    if name in agent_api.LIVE and not ui.api:
+                        raise ValueError('Для запроса нужен ключ YouTube')
+                    result = agent_api.dispatch(db,name,arg,ui)
+                    if name=='yt_channel_watch':
+                        WAKE.set()
+                else:
+                    result = action(db, self.server.api, name, arg)
+        except (ValueError, TypeError, LookupError, OverflowError, sqlite3.Error) as e:
             result = {'error':str(e)}
         self.send(json.dumps(result))
 
@@ -135,6 +151,7 @@ def background(path, api):
         WAKE.clear()
         with closing(connect(path)) as db:
             try:
+                channels.poll(db,api)
                 auto.execute(db,api)
             except (ValueError, OSError, KeyError, sqlite3.Error) as e:
                 auto.put(db,'state',f'Пауза до следующей проверки · {e}')
@@ -143,7 +160,7 @@ def background(path, api):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--agent-live', action='store_true', help='Разрешить агенту поиск с расходом квоты')
+    p.add_argument('--agent-live', action='store_true', help='Разрешить агенту поиск, импорт, комментарии и наблюдение с расходом квоты')
     p.add_argument('--demo', action='store_true')
     p.add_argument('--no-browser', action='store_true')
     p.add_argument('--port', type=int, default=8791)
@@ -171,6 +188,7 @@ def main():
             if not args.demo and not key:
                 p.error('Задайте YOUTUBE_API_KEY для автоматического запуска')
             try:
+                channels.poll(db,api)
                 auto.execute(db,api,manual=True)
                 print(auto.status(db)['state'], usage(db))
             except ValueError as e:
@@ -178,6 +196,7 @@ def main():
             return
 
     with HTTPServer(('127.0.0.1',args.port),Handler) as server:
+        server.wake = WAKE
         server.agent_token = agent_api.token_for(DATA)
         server.live, server.demo = args.agent_live, args.demo
         server.host = '127.0.0.1:' + str(server.server_port)

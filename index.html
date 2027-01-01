@@ -62,7 +62,7 @@ td,th{padding:8px;text-align:right;border-bottom:1px solid #dde3e8}th:first-chil
 <div class="row" id="topics"></div>
 <div role="status" id="message"></div>
 </section>
-<h2 id="heading">Материалы</h2>
+<button id="watches">Наблюдаемые каналы</button><h2 id="heading">Материалы</h2>
 <div class="row" id="filters">
 <select id="source" aria-label="Обход или эксперимент"></select><select id="day" aria-label="День обнаружения PT"></select>
 <select id="query" aria-label="Фильтр по запросу"></select>
@@ -114,7 +114,8 @@ function filters(id,title,items){
 function openDialog(title,html){
  el('dialogTitle').textContent=title
  el('details').innerHTML=html
- el('viewer').showModal()
+ el('details').onclick=null
+ if(!el('viewer').open)el('viewer').showModal()
 }
 el('viewer').onclose=()=>el('details').replaceChildren()
 el('close').onclick=()=>el('viewer').close()
@@ -122,10 +123,82 @@ function preview(v,demo){
  if(demo||!/^[-_a-zA-Z0-9]{11}$/.test(v.id))return '<div class="sample">Демо</div>'
  return '<button class="preview" data-play="'+v.id+'" aria-label="Смотреть на YouTube"><img loading="lazy" alt="Открыть видео" src="https://i.ytimg.com/vi/'+v.id+'/mqdefault.jpg"></button>'
 }
+const channelButton=(cid,label='Досье')=>'<button data-cid="'+safe(cid)+'">'+label+'</button>'
+async function dossier(cid,msg=''){
+ const arg={channel_id:cid}
+ const p=await post('yt_channel_profile',arg)
+ const t=await post('yt_channel_timeline',arg)
+ const w=p.watch
+ const link=v=>v.video_url?'<a target="_blank" rel="noreferrer" href="'+safe(v.video_url)+'">'+safe(v.title)+'</a>':safe(v.title)
+ const group=(title,items)=>'<h3>'+title+'</h3>'+items.map(v=>'<p>'+safe(v.published.slice(0,10))+' · '+link(v)+' · '+num(v.views)+'</p>').join('')
+ openDialog(p.title,'<p>'+safe(msg)+'</p><p>В базе <b>'+num(p.cached)+'</b> · публичных '+num(p.public_count)+' · подписчиков '+num(p.subs)+
+  ' · медиана просмотров по '+p.with_views+' роликам в базе '+num(p.median_views)+'</p>'+
+  '<div class="row"><select id="depth"><option value="1">До 50 видео · ≤3 ед.</option><option value="2">До 100 · ≤5 ед.</option><option value="5">До 250 · ≤11 ед.</option><option value="10">До 500 · ≤21 ед.</option></select>'+
+  '<button data-load="first">Исследовать с начала</button>'+(p.more?'<button data-load="more">Продолжить импорт</button>':'')+
+  '<button data-offset="0">Все ролики в базе</button></div>'+
+  '<p>Наблюдение проверяет до 50 свежих роликов за раз · до 3 ед. за проверку.</p>'+
+  (w?'<p>Каждые '+w.hours+' ч · следующая проверка с '+time(w.due)+' · '+safe(w.error||'')+'</p><button data-watch="0">Остановить наблюдение</button>':
+   '<button data-watch="24">Наблюдать раз в сутки</button> <button data-watch="6">Каждые 6 часов</button>')+
+  '<h3>Просмотры всего канала за 7 дней наблюдений</h3><p>Замеров '+t.samples+' · изменение '+num(t.delta)+' · для расчёта нужны два замера</p>'+
+  Object.entries(t.daily_pt).map(([day,pair])=>day+' PT · '+num(pair[1])).join('<br>')+
+  group('Свежие в базе',p.latest)+group('Лидеры в базе',p.top))
+ el('details').onclick=async e=>{
+  const b=e.target.closest('button')
+  if(!b)return
+  const {load,watch,offset,cid:back,comments}=b.dataset
+  b.disabled=true
+  try{
+   if(back)return await dossier(back)
+   if(load){
+    const pages=+value('depth')
+    if(!confirm('Потратить до '+(1+2*pages)+' ед. общей квоты?'))return
+    const r=await post('yt_channel_import',{...arg,pages,resume:load==='more'})
+    await run()
+    return await dossier(cid,'Получено '+r.fetched+' · новых '+r.added+' · запросов '+r.requests)
+   }
+   if(watch){
+    await post(+watch?'yt_channel_watch':'yt_channel_unwatch',+watch?{...arg,hours:+watch}:arg)
+    return await dossier(cid)
+   }
+   if(offset){
+    const r=await post('yt_channel_videos',{...arg,limit:20,offset:+offset})
+    const nav=n=>'<button data-offset="'+n+'">'+(n<+offset?'Назад':'Далее')+'</button>'
+    el('details').innerHTML=channelButton(cid)+' '+(+offset?nav(+offset-20):'')+(r.next_offset!=null?nav(r.next_offset):'')+
+     r.rows.map(row=>{
+      const v=Object.fromEntries(r.columns.map((key,i)=>[key,row[i]]))
+      v.video_url=p.channel_url?'https://www.youtube.com/watch?v='+encodeURIComponent(v.id):null
+      return '<p>'+safe(v.published.slice(0,10))+' · '+link(v)+' · '+num(v.views)+' просмотров · Δ '+num(v.delta)+' <button data-comments="'+safe(v.id)+'">Комментарии · 1 ед.</button></p>'
+     }).join('')
+   }
+   if(comments){
+    const r=await post('yt_channel_comments',{video_id:comments})
+    el('details').innerHTML=channelButton(cid)+'<h3>Выборка комментариев по релевантности</h3>'+
+      (r.items.map(x=>'<p>'+safe(x.text)+' · ♥ '+num(x.likes)+'</p>').join('')||'Нет комментариев')
+   }
+  }catch(err){alert(err.message)}finally{b.disabled=false}
+ }
+}
+el('watches').onclick=async()=>{
+ async function list(offset){
+  const r=await post('yt_channel_watches',{offset,limit:30})
+  openDialog('Наблюдаемые каналы',(r.items.map(w=>'<p>'+channelButton(w.cid,w.title||w.cid)+' · каждые '+w.hours+' ч · '+safe(w.error||'')+' '+(!w.title?'<button data-stop="'+safe(w.cid)+'">Остановить</button>':'')+'</p>').join('')||'Нет наблюдений')+
+   (offset?'<button data-prev="1">Назад</button>':'')+(r.next_offset!=null?'<button data-next="1">Далее</button>':''))
+  el('details').onclick=async e=>{
+   try{
+    const {cid,next,prev,stop}=e.target.dataset
+    if(cid)await dossier(cid)
+    if(stop){await post('yt_channel_unwatch',{channel_id:stop});await list(0)}
+    if(next||prev)await list(next?r.next_offset:offset-30)
+   }catch(err){alert(err.message)}
+  }
+ }
+ try{await list(0)}catch(err){alert(err.message)}
+}
 async function inspect(e){
  const b=e.target.closest('button')
  if(!b)return
  const {id,play,history}=b.dataset
+ if(b.dataset.cid){try{await dossier(b.dataset.cid)}catch(err){el('message').textContent=err.message}return}
  if(id)return run('save',{id})
  const title=b.closest('article').querySelector('.info').firstChild.textContent
  if(play){
@@ -210,7 +283,7 @@ function display(d,query){
   return '<article>'+preview(v,d.demo)+'<div class="info">'+link(v.title,'watch?v='+encodeURIComponent(v.id))+'<br>'+link(v.channel,'channel/'+encodeURIComponent(v.cid))+
    ' · '+num(v.subs)+' подписчиков · канал с '+safe(v.created?.slice(0,10))+
    '<br><small>Выход '+safe(v.published.slice(0,10))+' · '+safe(v.duration.replace("PT","").toLowerCase())+' · лайки '+num(v.likes)+' · комментарии '+num(v.comments)+' · замер '+time(v.updated)+'</small></div>'+
-   '<div><b>'+num(v.views)+'</b><br><small>просмотров'+change+'</small></div><div class="actions"><button data-history="'+safe(v.id)+'">По дням</button><button data-id="'+safe(v.id)+'">'+(v.saved?'✓ Убрать':'Отобрать')+'</button></div></article>'
+   '<div><b>'+num(v.views)+'</b><br><small>просмотров'+change+'</small></div><div class="actions">'+channelButton(v.cid)+'<button data-history="'+safe(v.id)+'">По дням</button><button data-id="'+safe(v.id)+'">'+(v.saved?'✓ Убрать':'Отобрать')+'</button></div></article>'
  }).join('')||'<section>Нет совпадений. Проверьте критерии подборки или выберите «Просмотры» для всей базы.</section>'
  el('page').textContent=page+1;el('prev').disabled=!page;el('next').disabled=d.rows.length<=50
  el('notes').innerHTML=d.notes.map(n=>'<div><button data-remove="'+n.id+'">Удалить</button><small>'+time(n.stamp)+' · '+safe(n.kind)+'</small><br>'+safe(n.body)+'</div>').join('')

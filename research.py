@@ -49,6 +49,13 @@ def connect(path):
         stamp INTEGER, PRIMARY KEY(video,source,day,query));
     CREATE INDEX IF NOT EXISTS discovery_filter ON discovery(source,day,video);
     CREATE INDEX IF NOT EXISTS discovery_stamp ON discovery(stamp);
+    CREATE INDEX IF NOT EXISTS video_channel ON videos(cid,published);
+    CREATE TABLE IF NOT EXISTS profiles(
+        cid TEXT PRIMARY KEY, title, created, subs, public_count, description, country, stamp INTEGER);
+    CREATE TABLE IF NOT EXISTS imports(
+        cid TEXT PRIMARY KEY, token TEXT, stamp INTEGER);
+    CREATE TABLE IF NOT EXISTS watches(
+        cid TEXT PRIMARY KEY, hours INTEGER, due INTEGER, last_ok INTEGER, error TEXT);
     CREATE INDEX IF NOT EXISTS video_updated ON videos(updated);
     CREATE INDEX IF NOT EXISTS hits_stamp ON hits(stamp);
     """)
@@ -59,6 +66,8 @@ def connect(path):
 def purge(db):
     cutoff = int((now() - timedelta(days=29)).timestamp())
     with db:
+        db.execute('DELETE FROM profiles WHERE stamp<=?', (cutoff,))
+        db.execute('DELETE FROM imports WHERE stamp<=?', (cutoff,))
         db.execute('DELETE FROM discovery WHERE stamp<=?', (cutoff,))
         db.execute('DELETE FROM channel_samples WHERE stamp<=?', (cutoff,))
         db.execute('DELETE FROM samples WHERE stamp<=?', (cutoff,))
@@ -81,20 +90,26 @@ def reserve(db, bucket):
             raise ValueError('Достигнут локальный лимит ' + bucket)
 
 
+class Page(list):
+    def __init__(self, data):
+        super().__init__(data['items'])
+        self.next_page = data.get('nextPageToken')
+
+
 def fetch(key, method, **params):
     if not key:
         raise ValueError('Для поиска перезапустите с ключом YouTube Data API.')
     url = 'https://www.googleapis.com/youtube/v3/' + method + '?' + urlencode(params)
     try:
         with urlopen(Request(url, headers={'X-Goog-Api-Key': key}), timeout=20) as response:
-            return json.load(response)['items']
+            return Page(json.load(response))
     except HTTPError as err:
         try:
             reason = json.load(err)['error']['errors'][0]['reason']
         except (ValueError, KeyError, IndexError, TypeError):
             reason = ''
         if reason not in ('quotaExceeded','dailyLimitExceeded','rateLimitExceeded',
-                          'keyInvalid','accessNotConfigured','forbidden','badRequest'):
+                          'commentsDisabled','videoNotFound','playlistNotFound','keyInvalid','accessNotConfigured','forbidden','badRequest'):
             reason = 'Проверьте ключ, ограничения и квоты в Google Cloud'
         raise ValueError(f'YouTube HTTP {err.code} · {reason}') from None
     except (OSError, KeyError, ValueError):
@@ -127,24 +142,27 @@ class Collector:
                           order=order, publishedAfter=since.strftime('%Y-%m-%dT%H:%M:%SZ'), **options)
         return self.refresh([v['id']['videoId'] for v in found], query)
 
-    def refresh(self, ids, query=None):
+    def refresh(self, ids, query=None, owner=None):
         ids = list(dict.fromkeys(ids))
         total = new = 0
         for offset in range(0, len(ids), 50):
             batch = ids[offset:offset+50]
             items = self.call('videos', part='snippet,contentDetails,statistics', id=','.join(batch))
+            if owner:
+                items = [v for v in items if v['snippet']['channelId']==owner['id']]
             cids = sorted({v['snippet']['channelId'] for v in items})
-            channels = {c['id']: c for c in self.call('channels', part='snippet,statistics',
+            channels = {owner['id']:owner} if owner else {c['id']: c for c in self.call('channels', part='snippet,statistics',
                                                      id=','.join(cids))} if cids else {}
             stamp = int(now().timestamp())
             with self.db as db:
-                for cid, channel in channels.items():
+                for cid, channel in ([] if owner else channels.items()):
                     count = number(channel.get('statistics', {}), 'viewCount')
                     if count is not None:
                         db.execute('INSERT OR REPLACE INTO channel_samples VALUES(?,?,?)',
                                    (cid,stamp,count))
                 for missing in set(batch) - {v['id'] for v in items}:
-                    db.execute('DELETE FROM videos WHERE id=?', (missing,))
+                    db.execute('DELETE FROM videos WHERE id=? AND (? IS NULL OR cid=?)',
+                               (missing, owner and owner['id'], owner and owner['id']))
                 for v in items:
                     vid, info, stats = v['id'], v['snippet'], v.get('statistics', {})
                     cid = info['channelId']
@@ -165,6 +183,8 @@ class Collector:
                                    (vid,self.source,pacific_day(datetime.fromtimestamp(stamp,UTC)),query,stamp))
                         db.execute('INSERT OR REPLACE INTO hits VALUES(?,?,?)', (vid, query, stamp))
                     total += 1
+        if owner:
+            return total, new
         return f'Получено {total} · впервые в базе {new}'
 
 
