@@ -8,13 +8,15 @@ import webbrowser
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from datetime import date, timedelta
+from datetime import timedelta
+import threading
+import automation as auto
 
-from research import Collector, connect, fetch, now, pacific_day, results, usage, LIMITS
+from research import Collector, connect, fetch, now, results, usage, LIMITS
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / 'data'
-PLAN = json.loads((ROOT / 'plan.json').read_text(encoding='utf-8-sig'))
+WAKE = threading.Event()
 TOKEN = secrets.token_hex(24)
 
 
@@ -26,7 +28,7 @@ def demo(method, **args):
     items = []
     for vid in args['id'].split(','):
         i = ids.index(vid)
-        stamp = (now() - timedelta(days=(i+1)*(1 if method=='videos' else 45))).isoformat()
+        stamp = (now() - timedelta(days=(i+1)*(1 if method=='videos' else 44))).isoformat()
         items.append(dict(id=vid, snippet=dict(title=titles[i], channelTitle='Пример '+str(i+1),
                           channelId=vid,publishedAt=stamp), contentDetails=dict(duration='PT3M20S'),
                           statistics=dict(viewCount=1000*(i+1),subscriberCount=500+i,likeCount=15)))
@@ -38,7 +40,17 @@ def action(db, api, name, arg):
     message = ''
     if name in ('search','refresh') and api is None:
         raise ValueError('Для поиска перезапустите с ключом YouTube Data API.')
-    if name == 'search':
+    if name == 'config':
+        auto.validate(arg)
+        if arg['enabled'] and api is None:
+            raise ValueError('Для автосбора перезапустите с ключом.')
+        auto.put(db, 'config', arg)
+        auto.put(db, 'state', 'Запуск…' if arg['enabled'] else 'Остановлено')
+        WAKE.set()
+        message = 'Настройки сохранены'
+    elif name == 'status':
+        return auto.status(db)
+    elif name == 'search':
         message = collector.search(**arg)
     elif name == 'refresh':
         message = collector.refresh([r[0] for r in db.execute('SELECT id FROM videos WHERE saved=1 ORDER BY updated LIMIT 50')])
@@ -56,8 +68,13 @@ def action(db, api, name, arg):
         with db:
             db.execute('DELETE FROM notes WHERE id=?',(arg['id'],))
     elif name == 'list':
-        return dict(rows=results(db, **arg), quota=usage(db), limits=LIMITS, demo=api is demo,
-                    plan=PLAN, queries=[r[0] for r in db.execute('SELECT DISTINCT query FROM hits ORDER BY query')],
+        state = auto.status(db)
+        if api is None:
+            state['state'] = 'Нет ключа · автосбор недоступен'
+        cfg = state['config']
+        rows = auto.shortlist(db,cfg,**arg) if arg.pop('picks',False) else results(db, **arg)
+        return dict(rows=rows, limits=LIMITS, demo=api is demo, **state,
+                    plan=[[t['name'],t['phrases'][0]] for t in cfg['topics']], queries=[r[0] for r in db.execute('SELECT DISTINCT query FROM hits ORDER BY query')],
                     notes=[dict(r) for r in db.execute('SELECT * FROM notes ORDER BY id DESC')],
                     count=db.execute('SELECT count(*) FROM videos').fetchone()[0],
                     saved=db.execute('SELECT count(*) FROM videos WHERE saved=1').fetchone()[0])
@@ -86,7 +103,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(403)
         try:
             size = int(self.headers['Content-Length'])
-            if not 0 < size <= 32000:
+            if not 0 < size <= 128000:
                 return self.send_error(400)
             arg = json.loads(self.rfile.read(size))
             with closing(connect(self.server.path)) as db:
@@ -94,6 +111,17 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, KeyError, OverflowError, sqlite3.Error) as e:
             result = {'error':str(e)}
         self.send(json.dumps(result))
+
+
+def background(path, api):
+    while True:
+        WAKE.clear()
+        with closing(connect(path)) as db:
+            try:
+                auto.execute(db,api)
+            except (ValueError, OSError, KeyError, sqlite3.Error) as e:
+                auto.put(db,'state',f'Пауза до следующей проверки · {e}')
+        WAKE.wait(1800)
 
 
 def main():
@@ -109,6 +137,7 @@ def main():
     DATA.mkdir(exist_ok=True)
     path = DATA / ('demo.db' if args.demo else 'research.db')
     with closing(connect(path)) as db:
+        auto.init(db)
         if args.purge:
             return
         if args.weekly:
@@ -123,15 +152,9 @@ def main():
         if args.daily:
             if not args.demo and not key:
                 p.error('Задайте YOUTUBE_API_KEY для автоматического запуска')
-            day = date.fromisoformat(pacific_day(now())).toordinal()
-            collector = Collector(db, api)
             try:
-                started = int(now().timestamp())
-                for i,(topic,query) in enumerate(PLAN):
-                    hours,order = [(24,'date'),(72,'viewCount'),(168,'viewCount')][(day+i)%3]
-                    print(topic,query,collector.search(query,hours,order))
-                print('Отобранные',collector.refresh([r[0] for r in db.execute(
-                    'SELECT id FROM videos WHERE saved=1 AND updated<? ORDER BY updated LIMIT 500',(started,))]))
+                auto.execute(db,api,manual=True)
+                print(auto.status(db)['state'], usage(db))
             except ValueError as e:
                 raise SystemExit(str(e))
             return
@@ -139,6 +162,8 @@ def main():
     with HTTPServer(('127.0.0.1',args.port),Handler) as server:
         server.host = '127.0.0.1:' + str(server.server_port)
         server.path, server.api = path, (api if args.demo or key else None)
+        if server.api:
+            threading.Thread(target=background, args=(path,api), daemon=True).start()
         url = 'http://' + server.host
         print(url, '· Ctrl+C для выхода', flush=True)
         if not args.no_browser:

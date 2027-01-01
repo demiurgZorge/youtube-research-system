@@ -1,12 +1,112 @@
 [
-  ["Анимация", "AI animated short film"],
-  ["Детектив", "animated mystery story"],
-  ["Путешествия", "автостоп Латинская Америка"],
-  ["Технологии", "ComfyUI animation workflow"],
-  ["Новые форматы", "истории нейросеть мультфильм"],
-  ["Покупатели", "инструкция по сборке оборудования"],
-  ["Наука", "физика эксперименты"],
-  ["Другие языки", "viajando a dedo"],
-  ["Эксперимент", "freight train travel documentary"],
-  ["Свободный поиск", "нейросети"]
+  {
+    "name": "Анимация",
+    "budget": 15,
+    "phrases": [
+      "AI animated short film",
+      "AI animation series",
+      "мультфильм нейросеть",
+      "AI animated animals",
+      "短編アニメ AI"
+    ]
+  },
+  {
+    "name": "Детектив",
+    "budget": 10,
+    "phrases": [
+      "animated mystery story",
+      "детективная история мультфильм",
+      "animated thriller",
+      "mystery short film",
+      "animated crime story"
+    ]
+  },
+  {
+    "name": "Путешествия",
+    "budget": 10,
+    "phrases": [
+      "автостоп Латинская Америка",
+      "hitchhiking",
+      "быт в деревне путешествие",
+      "remote villages travel",
+      "overland adventure"
+    ]
+  },
+  {
+    "name": "Технологии",
+    "budget": 10,
+    "phrases": [
+      "ComfyUI animation workflow",
+      "AI animation behind the scenes",
+      "local AI video generation",
+      "consistent character ComfyUI",
+      "AI video production pipeline"
+    ]
+  },
+  {
+    "name": "Новые форматы",
+    "budget": 10,
+    "phrases": [
+      "истории нейросеть мультфильм",
+      "AI documentary",
+      "animated true stories",
+      "AI comedy shorts",
+      "real life animation"
+    ]
+  },
+  {
+    "name": "Покупатели",
+    "budget": 10,
+    "phrases": [
+      "инструкция по сборке оборудования",
+      "обзор производства оборудования",
+      "как работает завод",
+      "industrial assembly tutorial",
+      "экскурсия по музею"
+    ]
+  },
+  {
+    "name": "Наука",
+    "budget": 5,
+    "phrases": [
+      "физика эксперименты",
+      "engineering explained",
+      "music visualization",
+      "устройство двигателя",
+      "piano visualization"
+    ]
+  },
+  {
+    "name": "Другие языки",
+    "budget": 10,
+    "phrases": [
+      "viajando a dedo",
+      "viaje en tren",
+      "一人旅",
+      "여행 다큐멘터리",
+      "رحلة سفر"
+    ]
+  },
+  {
+    "name": "Эксперимент",
+    "budget": 10,
+    "phrases": [
+      "freight train travel documentary",
+      "train hopping",
+      "travel mystery",
+      "walking across countries",
+      "жизнь дальнобойщика"
+    ]
+  },
+  {
+    "name": "Свободный поиск",
+    "budget": 10,
+    "phrases": [
+      "нейросети",
+      "neural networks",
+      "экспериментальная анимация",
+      "AI commercial production",
+      "visual storytelling"
+    ]
+  }
 ]

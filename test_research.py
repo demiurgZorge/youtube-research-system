@@ -20,7 +20,7 @@ class ResearchTests(unittest.TestCase):
         action(self.db, demo, 'save', {'id':'example1'})
         self.collector.search('trip')
         self.assertEqual(len(results(self.db)), 4)
-        self.assertEqual(len(results(self.db, 'trip',days=90)), 1)
+        self.assertEqual(len(results(self.db, 'trip',days=90)), 2)
         self.assertEqual(results(self.db, 'андЫ', saved=True)[0]['id'], 'example1')
 
     def test_empty(self):
